@@ -10,9 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 authors = [
-  {name = "Mashhoor A. Al-Wardat"},
   {name = "Mohammed H. Talafha"},
-  {name = "Shaikha N. Alshamsi"},
 ]
 keywords = ["binary stars", "orbit fitting", "astrometry", "radial velocity"]
 classifiers = [
