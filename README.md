@@ -23,17 +23,26 @@ An interactive version runs in the browser at
   solution using both data types at once.
 - **Weighted least squares**: each observation contributes according to its
   own measurement error, and the parameter uncertainties come from the
-  resulting covariance matrix.
-- **Derived masses**: total and individual dynamical masses, with parallax,
-  distance and physical semi-major axis all linked and solvable from any
-  one known quantity.
+  resulting covariance matrix. By default the fit is bounded, so the orbit
+  stays physical throughout (0 ≤ e < 1, 0° ≤ i ≤ 180°, P, a > 0, K1, K2 ≥ 0);
+  the unbounded Levenberg–Marquardt fit of version 1.0 remains available.
+- **Orbital parallax and masses from the fit**: for a double-lined binary
+  with astrometry, the velocity amplitudes and the angular orbit together
+  give the orbital parallax, the distance and the component masses, with
+  uncertainties drawn from the full covariance matrix.
+- **Derived masses from a known parallax**: total and individual dynamical
+  masses, with parallax, distance and physical semi-major axis all linked
+  and solvable from any one known quantity.
+- **Precession**: position angles are referred to the equinox J2000.0 by
+  default.
 - **Multiple instruments**: radial velocities from different spectrographs
   are combined by fitting a zero-point offset per instrument alongside the
   orbital elements.
 - **Interactive refitting**: individual observations can be excluded and
   the fit re-run without editing the input file.
-- **Publication outputs**: orbit, radial-velocity and residual plots, a
-  results table, and a PDF report.
+- **Publication outputs**: plots of the orbit, the radial velocities against
+  time and phase, and the residuals of every kind of observation, a results
+  table, and a PDF report.
 
 ## Installation
 
@@ -84,15 +93,24 @@ batch work or for reproducing a published solution:
 import pysvorbit
 
 pysvorbit.readinp("static/examples/GL765_Test1.inp")
-pysvorbit.fitorb()
+pysvorbit.fitorb()                     # bounded fit; method="lm" for version 1.0's
 
 for name, value, error in zip(pysvorbit.orb.elname,
                               pysvorbit.orb.el,
                               pysvorbit.orb.elerr):
     print(f"{name:>6} = {value:12.6f} +/- {error:.6f}")
 
+# Masses, orbital parallax and distance, each with a 1-sigma uncertainty
+derived = pysvorbit.derived_quantities()
+print(derived["parallax_orbital_mas"])  # {'value': ..., 'mean': ..., 'error': ...}
+
 pysvorbit.orbsave()   # writes <name>_output.csv to the working directory
+pysvorbit.orbplot(ps=True)   # and <name>_POS.png, _RV_time.png, ... alongside
 ```
+
+A bounded fit also accepts your own limits on any element, for example
+`pysvorbit.fitorb(ranges={"P": (10, 13), "a": (0.1, 0.3)})`. The starting
+value must lie inside the range you give.
 
 The legacy `import backend` interface remains available for backward
 compatibility. The public `pysvorbit` module is a thin facade over that same
@@ -127,8 +145,6 @@ or too few residuals for the number of free parameters. Input files
 explicitly named `*_INCOMPLETE.inp` are never fitted. Duplicate RV
 rows should be inspected and de-duplicated at the source; no source
 measurements or 180-degree astrometric quadrants are silently edited.
-For highly eccentric initial orbits (`e >= 0.85`), bounded trust-region
-optimization enforces `0 <= e < 1`.
 
 **CSV** — a more flexible variant in which each radial-velocity row may
 carry a source label in its final column, identifying the instrument it
@@ -136,7 +152,18 @@ came from.
 
 In both formats, `RA` and `Dec` accept either decimal values (hours and
 degrees) or sexagesimal, separated by spaces or colons — `12 34 33.1` and
-`-45:30:00` are both understood.
+`-45:30:00` are both understood. A decimal `RA` between 24 and 360 is read
+as degrees, with a warning. A declination just south of the equator, such
+as `-00:30:00`, keeps its sign (a fault in some older readers).
+
+**Precession.** Position angles are measured from the north direction of
+the date of observation. Unless told otherwise, PySVOrbit refers them to the
+equinox J2000.0 with the standard first-order correction,
+Δθ = 0.00557° sin α sec δ (2000 − t), using the `RA` and `Dec` in the
+file. Add the line `Precess: no` to a file whose angles are already
+referred to J2000.0 (or pass `precess=False` to `readinp`). Without `RA`
+and `Dec` the angles are left as given, with a warning. The output file
+records which choice was made.
 
 ## Notes on orbital fitting
 
@@ -164,11 +191,36 @@ degrees) or sexagesimal, separated by spaces or colons — `12 34 33.1` and
   solved from it, without re-running the orbital fit. This only affects
   the derived quantities; it never changes the fitted orbital elements
   themselves.
-- **Period units**: the orbital period `P` may be supplied in days or in
-  years; values above 200 are treated as days when computing physical
-  masses. Everywhere else (the fit itself, phase-folding) `P` is used in
-  whatever unit the epoch of periastron `T` is given in, so keep `P` and
-  `T` in a consistent day/year convention within one input file.
+- **Period units**: the orbital period `P` is in the unit of the epoch of
+  periastron `T` — years for year epochs, days for MJD or JD epochs — or
+  as declared with `Period_Unit:` (see above). Keep `P` and `T` in one
+  consistent convention within an input file.
+- **Bounded or Levenberg–Marquardt fitting**: the default bounded fit
+  (SciPy's trust-region-reflective method) keeps P, a > 0, 0 ≤ e < 1,
+  K1, K2 ≥ 0 and 0° ≤ i ≤ 180° throughout. The node Ω and the argument of
+  periastron ω are periodic, so they are not bounded but reduced to
+  [0°, 360°) after the fit. The unbounded Levenberg–Marquardt fit
+  (`method="lm"`) can only refuse an unphysical step, and from a poor
+  starting orbit it often stops against e = 0. In a test on GJ 765.2 with
+  starting elements perturbed by 20%, the bounded fit found the solution
+  in 45 of 50 trials, against 29 of 50 for Levenberg–Marquardt; at 40%, in
+  33 against 14. `scripts/perturbation_experiment.py` reproduces this test.
+  If an element ends at a limit, the fit says so: its uncertainty is then
+  only a local approximation.
+- **Orbital parallax**: in a combined fit, K1 + K2 fix the size of the
+  relative orbit in kilometres and the astrometry fixes it in arcseconds,
+  so the fit measures the parallax. Fitting (a, K1, K2) and deriving the
+  parallax is equivalent to fitting (a, parallax, mass ratio). The
+  uncertainties of the parallax and of the masses come from 200 000
+  random draws from the full covariance matrix of the fit (seeded, so
+  they repeat exactly). They are printed after the fit, written to the
+  output file and shown in the web interfaces.
+- **Plots**: the orbit is drawn with north up and east to the left, with
+  the lines of nodes and apsides, an arrow for the direction of motion,
+  and marker sizes that grow with the precision of each measurement.
+  Velocities are plotted against time in MJD and against phase from −0.1
+  to 1.1, with the systemic velocity and its ±1σ range. Every residual
+  plot has a symmetric scale, with dashed lines at ± the rms residual.
 - **Combining RVs from multiple instruments**: for CSV uploads, each RV
   point carries a source/instrument label (the last column). If more than
   one distinct label is present, the fit automatically adds a `dV0_<source>`
@@ -186,8 +238,11 @@ pytest tests/ -v
 
 The suite covers the Kepler solver, checked against its own defining
 equation; the ephemeris, checked against cases with analytic answers; input
-parsing; the derived masses, checked against Kepler's third law; the
-covariance estimate; and end-to-end fits of both bundled examples.
+parsing, coordinates and precession; the derived masses and the orbital
+parallax, checked against Kepler's third law and against linear error
+propagation; the covariance estimate; the bounded and Levenberg–Marquardt
+fits; the geometry of the plots; the web interface's options; and
+end-to-end fits of both bundled examples.
 
 Several are regression tests for faults found during review — the `*`
 prefix that holds an element fixed, the error-weighted Jacobian used for
