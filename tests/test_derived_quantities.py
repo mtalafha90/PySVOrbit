@@ -122,6 +122,19 @@ def test_monte_carlo_is_reproducible(combined):
         assert again[key] == d[key]
 
 
+def test_no_random_draws_from_an_invalid_covariance(combined):
+    # An ill-conditioned fit can leave a covariance with a negative
+    # eigenvalue; draws from it would be meaningless, so none are made.
+    el, cov, _ = combined
+    bad = cov.copy()
+    bad[0, 1] = bad[1, 0] = 10 * np.sqrt(cov[0, 0] * cov[1, 1])
+    _restore(el, bad)
+    d = backend.derived_quantities()
+    assert d["monte_carlo"] == {"skipped": "covariance not positive definite"}
+    assert d["M_total"]["error"] is None and d["M_total"]["value"] > 0
+    assert "no uncertainties" in backend.format_derived_quantities(d)[0]
+
+
 def test_spectroscopic_mass_uses_the_iau_solar_mass_parameter():
     # 1.036149e-7 (1-e^2)^{3/2} (K1+K2)^3 P, with K in km/s and P in days.
     P, e, i, K1, K2 = 11.7295, 0.2489, 81.909, 7.9420, 7.6956

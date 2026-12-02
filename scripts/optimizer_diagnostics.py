@@ -27,7 +27,8 @@ import backend  # noqa: E402
 EXAMPLE = ROOT / "static" / "examples" / "GL765_Test1.inp"
 
 
-def run_diagnostics(example: os.PathLike[str] | str = EXAMPLE) -> dict[str, int | None | str]:
+def run_diagnostics(example: os.PathLike[str] | str = EXAMPLE,
+                    method: str | None = None) -> dict[str, int | None | str]:
     counts = {"residual_vector_calls": 0, "ephemeris_calls": 0}
     captured = {}
 
@@ -55,7 +56,7 @@ def run_diagnostics(example: os.PathLike[str] | str = EXAMPLE) -> dict[str, int 
         # of the fit itself, so suppress it for a clean optimizer benchmark.
         backend.orbplot = lambda *args, **kwargs: None
         backend.readinp(str(example))
-        backend.fitorb()
+        backend.fitorb(method=method)
     finally:
         backend.eph = real_eph
         backend.least_squares = real_least_squares
@@ -63,6 +64,8 @@ def run_diagnostics(example: os.PathLike[str] | str = EXAMPLE) -> dict[str, int 
 
     result = captured["result"]
     return {
+        "method": backend.orb.obj["fit_method"],
+        "n_free": int((backend.orb.fixel > 0).sum()),
         "scipy_nfev": int(result.nfev),
         "scipy_njev": None if result.njev is None else int(result.njev),
         "residual_vector_calls": counts["residual_vector_calls"],
@@ -72,8 +75,10 @@ def run_diagnostics(example: os.PathLike[str] | str = EXAMPLE) -> dict[str, int 
 
 
 def main() -> None:
-    report = run_diagnostics()
+    method = sys.argv[1] if len(sys.argv) > 1 else None
+    report = run_diagnostics(method=method)
     print("=== OPTIMIZER EFFORT DIAGNOSTICS ===")
+    print(f"Method: {report['method']} ({report['n_free']} free elements)")
     print(f"SciPy nfev: {report['scipy_nfev']}")
     print(f"SciPy njev: {report['scipy_njev']}")
     print(f"Instrumented residual-vector calls: {report['residual_vector_calls']}")

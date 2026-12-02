@@ -603,299 +603,350 @@ def readinp(fname, precess=None):
     print(f"Position measures: {kpos}")
     print(f"RV measures: {krv1}, {krv2}")
 
-# Orbit plotting
-def orbplot_streamlit():
-    import matplotlib.pyplot as plt
-    figs = []
-    name = orb.obj['fname'].split('.')[0]
+# ---------------------------------------------------------------------------
+# Figures
+# ---------------------------------------------------------------------------
+PRIMARY_COLOUR = '#1f77b4'      # the same colours in Matplotlib and Plotly
+SECONDARY_COLOUR = '#d62728'
+CURVE_STYLE = ('-', '--')       # model curve for the primary, the secondary
 
-    gr = 180 / np.pi
 
-    # --- Visual Orbit Plot ---
+def _epochs_as_years(t):
+    """Epochs on the internal time scale (that of T) as decimal years."""
+    t = np.asarray(t, dtype=float)
+    if orb.el[1] > 3000:                        # MJD or JD scale
+        mjd = t - 2400000.5 if orb.el[1] > 2_000_000 else t
+        return 1900 + (mjd - 15019.81352) / 365.242198781
+    return t
+
+
+def _epochs_as_mjd(t):
+    """Epochs on the internal time scale as Modified Julian Dates (the
+    inverse of the conversion made by correct())."""
+    t = np.asarray(t, dtype=float)
+    if orb.el[1] > 2_000_000:
+        return t - 2400000.5
+    if orb.el[1] > 3000:
+        return t
+    return 15019.81352 + 365.242198781 * (t - 1900)
+
+
+def _sky_offsets(el, t):
+    """East and north offsets (arcsec) of the secondary from the primary."""
+    xy = eph(el, np.atleast_1d(np.asarray(t, dtype=float)))
+    return xy[:, 1], xy[:, 0]
+
+
+def _marker_areas(sigma, base=36.0):
+    """Marker areas inversely proportional to the measurement error, so that
+    the more precise measurements stand out; limited to a 1:9 range."""
+    sigma = np.asarray(sigma, dtype=float)
+    return np.clip(base * np.median(sigma) / sigma, base / 3, base * 3)
+
+
+def _rms(values):
+    values = np.asarray(values, dtype=float)
+    return float(np.sqrt(np.mean(values**2))) if len(values) else 0.0
+
+
+def _emptiest_corner(ax, x, y):
+    """The corner of the axes holding the fewest of the points (x, y)."""
+    (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+    fx = (np.asarray(x) - x0) / (x1 - x0)
+    fy = (np.asarray(y) - y0) / (y1 - y0)
+    corners = {'upper left': (fx < 0.3) & (fy > 0.7), 'upper right': (fx > 0.7) & (fy > 0.7),
+               'lower left': (fx < 0.3) & (fy < 0.3), 'lower right': (fx > 0.7) & (fy < 0.3)}
+    return min(corners, key=lambda c: int(corners[c].sum()))   # ties: first listed
+
+
+def moves_anticlockwise(el=None):
+    """True if the secondary moves anticlockwise on the sky as plotted
+    (north up, east to the left), that is, if its position angle increases."""
+    el = orb.el if el is None else el
+    east, north = _sky_offsets(el, el[1] + el[0] * np.array([0.0, 0.001]))
+    # z-component of r x dr with x = -east (east to the left), y = north
+    return bool((-east[0]) * north[1] - north[0] * (-east[1]) > 0)
+
+
+def line_of_nodes(el=None):
+    """East and north offsets (arcsec) of the two nodes, where the orbit
+    crosses the plane of the sky: the ends of the line of nodes, which
+    passes through the primary at position angle Omega."""
+    el = orb.el if el is None else el
+    e, a, w = el[2], el[3], np.radians(el[5])
+    direction = np.array([np.sin(np.radians(el[4])), np.cos(np.radians(el[4]))])
+    radius = a * (1 - e**2) / (1 + e * np.cos(np.array([-w, np.pi - w])))
+    nodes = np.outer([radius[0], -radius[1]], direction)
+    return nodes[:, 0], nodes[:, 1]
+
+
+def _motion_arrow(ax, anticlockwise, corner):
+    """A small curved arrow in a corner of the plot giving the sense of motion."""
+    x0 = 0.02 if 'left' in corner else 0.80
+    y0 = 0.80 if 'upper' in corner else 0.02
+    inset = ax.inset_axes([x0, y0, 0.18, 0.18])
+    inset.set_xlim(-1.6, 1.6)
+    inset.set_ylim(-1.6, 1.6)
+    inset.set_aspect('equal')
+    inset.axis('off')
+    arc = np.radians(np.linspace(120.0, 400.0, 80))
+    if not anticlockwise:
+        arc = arc[::-1]
+    inset.plot(np.cos(arc[:-4]), np.sin(arc[:-4]), color='k', lw=1.2)
+    inset.annotate('', xy=(np.cos(arc[-1]), np.sin(arc[-1])),
+                   xytext=(np.cos(arc[-5]), np.sin(arc[-5])),
+                   arrowprops=dict(arrowstyle='-|>', color='k', lw=1.2, mutation_scale=12))
+    inset.text(0, 0, 'motion', ha='center', va='center', fontsize=7)
+
+
+def orbit_figure():
+    """The relative orbit on the sky, north up and east to the left.
+
+    Shows the fitted and the initial orbit, the measurements (marker area
+    inversely proportional to their error) joined to their predicted
+    positions, the lines of nodes and apsides, the periastron, and a curved
+    arrow giving the direction of motion.
+    """
+    el = orb.el
+    P, T = el[0], el[1]
+    fig, ax = plt.subplots(figsize=(6.4, 7.0))
+    t = T + P * np.linspace(0.0, 1.0, 721)
+    east, north = _sky_offsets(el, t)
+    east0, north0 = _sky_offsets(orb.initial_el, t)
+    ax.plot(east0, north0, ':', color='0.55', lw=1.0, label='Initial orbit')
+    ax.plot(east, north, '-', color='k', lw=1.2, label='Fitted orbit')
+
+    ne, nn = line_of_nodes(el)
+    ax.plot(ne, nn, '--', color='tab:green', lw=1.0, label='Line of nodes')
+    # Line of apsides: periastron (t = T) to apastron (t = T + P/2), through the primary.
+    ae, an = _sky_offsets(el, [T, T + P / 2])
+    ax.plot(ae, an, '-.', color='tab:purple', lw=1.0, label='Line of apsides')
+    ax.plot(ae[:1], an[:1], 'o', mfc='white', mec='tab:purple', ms=6, label='Periastron')
+
+    xs, ys = [east, east0], [north, north0]
     if orb.obj['npos'] > 0:
-        fig, ax = plt.subplots(figsize=(6, 6))
-        time = np.linspace(0, orb.el[0], 100) + orb.el[1]
-        xye = eph(orb.el, time)
-        xobs = -orb.pos[:, 2] * np.sin(orb.pos[:, 1] / gr)
-        yobs = orb.pos[:, 2] * np.cos(orb.pos[:, 1] / gr)
-        xy0 = eph(orb.el, orb.pos[:, 0])
-        
-        # HM:─── overlay the *initial* orbit in red dotted ───
-        xye_init = eph(orb.initial_el, time)
-        ax.plot(-xye_init[:, 1], xye_init[:, 0], 'r:', label='Initial Orbit')
-        # ─── now plot the fitted orbit ───
+        theta, rho, sigma = np.radians(orb.pos[:, 1]), orb.pos[:, 2], orb.pos[:, 3]
+        oe, on = rho * np.sin(theta), rho * np.cos(theta)
+        fe, fn = _sky_offsets(el, orb.pos[:, 0])
+        for k in range(len(oe)):
+            ax.plot([oe[k], fe[k]], [on[k], fn[k]], '-', color='0.45', lw=0.7, zorder=2)
+        areas = _marker_areas(sigma)
+        ax.scatter(oe, on, s=areas, color=PRIMARY_COLOUR, edgecolor='k', linewidth=0.4,
+                   zorder=3, label='Measurements')
+        if np.ptp(sigma) > 0:   # explain the marker sizes
+            for s_ in (sigma.min(), sigma.max()):
+                ax.scatter([], [], s=_marker_areas(np.append(sigma, s_))[-1],
+                           color=PRIMARY_COLOUR, edgecolor='k', linewidth=0.4,
+                           label=f'error {s_:.3g}″')
+        for k, year in enumerate(_epochs_as_years(orb.pos[:, 0])):
+            ax.annotate(f"{year:.0f}", (oe[k], on[k]), xytext=(3, 3),
+                        textcoords='offset points', fontsize=7)
+        xs += [oe, fe]
+        ys += [on, fn]
+    ax.plot([0], [0], '*', color='k', ms=11, label='Primary')
 
-        ax.plot(-xye[:, 1], xye[:, 0], 'k-', label='Orbit')
-        # HM:--- exact node‐lines by projecting the actual ellipse points --- 
-        # get the on‐sky (x,y) arrays for the 200‐point ellipse
-        xye_fit  = eph(orb.el,       time, rho=True)
-        xye_init = eph(orb.initial_el, time, rho=True)
-        X_fit  = - xye_fit[:,1]  * np.sin(np.deg2rad(xye_fit[:,0]))
-        Y_fit  =   xye_fit[:,1]  * np.cos(np.deg2rad(xye_fit[:,0]))
-        X_init = - xye_init[:,1] * np.sin(np.deg2rad(xye_init[:,0]))
-        Y_init =   xye_init[:,1] * np.cos(np.deg2rad(xye_init[:,0]))
-    
-        # direction vectors for Ω
-        Ω0 = np.deg2rad(orb.initial_el[4])
-        dir0 = np.array([ np.cos(Ω0), np.sin(Ω0) ])
-        Ω1 = np.deg2rad(orb.el[4])
-        dir1 = np.array([ np.cos(Ω1), np.sin(Ω1) ])
-    
-        # project every ellipse point onto dir0/dir1
-        s0 = X_init*dir0[0] + Y_init*dir0[1]
-        s1 = X_fit *dir1[0] + Y_fit *dir1[1]
-    
-        # find min/max along that direction
-        p0 = np.outer([s0.min(), s0.max()], dir0)    # shape (2,2)
-        p1 = np.outer([s1.min(), s1.max()], dir1)
-    
-        # draw exactly‑sized node lines
-        ax.plot(p0[:,0], p0[:,1], ':', color='fuchsia',  label='Initial line of nodes')
-        ax.plot(p1[:,0], p1[:,1], ':', color='black', label='Fitted line of nodes')
-        ax.legend()
+    # Square limits around everything drawn, then east to the left.
+    xs, ys = np.concatenate(xs + [[0.0]]), np.concatenate(ys + [[0.0]])
+    centre = np.array([(xs.max() + xs.min()) / 2, (ys.max() + ys.min()) / 2])
+    half = 0.56 * max(np.ptp(xs), np.ptp(ys))
+    ax.set_xlim(centre[0] + half, centre[0] - half)
+    ax.set_ylim(centre[1] - half, centre[1] + half)
+    ax.set_aspect('equal', adjustable='box')
 
-    
-        
-        ax.plot(xobs, yobs, 'bs', label='Observations')
-        for i in range(len(xobs)):
-            ax.plot([xobs[i], -xy0[i, 1]], [yobs[i], xy0[i, 0]], 'k--')
-            year = int(round(orb.pos[i, 0]))
-            ax.text(xobs[i], yobs[i], str(year), fontsize=8)
-        ax.plot([0], [0], 'r*', markersize=10, label='Center')
-        ax.set_xlabel('X, arcsec (East)')
-        ax.set_ylabel('Y, arcsec (North)')
-        ax.set_title(f"Visual Orbit of {orb.obj['name']}")
-        ax.axis('equal')
-        ax.legend()
-        figs.append(fig)
+    _motion_arrow(ax, moves_anticlockwise(el), corner=_emptiest_corner(ax, xs, ys))
 
-    # --- RV vs Time Plot ---
-    if orb.obj['nrv1'] > 0 or orb.obj['nrv2'] > 0:
-        t_all = np.concatenate([
-            orb.rv1[:, 0] if orb.obj['nrv1'] > 0 else [],
-            orb.rv2[:, 0] if orb.obj['nrv2'] > 0 else []
-        ])
-        t = np.linspace(min(t_all), max(t_all), 100)
-        rv = eph(orb.el, t, rv=True)
+    ax.set_xlabel('East offset (arcsec); east is to the left')
+    ax.set_ylabel('North offset (arcsec)')
+    ax.set_title(f"Relative orbit of {orb.obj['name']}")
+    fig.legend(loc='lower center', ncol=3, fontsize=8, frameon=False)
+    fig.subplots_adjust(left=0.13, right=0.97, top=0.94, bottom=0.22)
+    return fig
 
-        fig2, ax2 = plt.subplots(figsize=(8, 5))
-        if orb.obj['nrv1'] > 0:
-            rv1_corr = orb.rv1[:, 1] - rv_offset_for_points(orb.rv1_source, len(orb.rv1))
-            ax2.errorbar(orb.rv1[:, 0], rv1_corr, yerr=orb.rv1[:, 2], fmt='bo', label='Primary RV')
-            ax2.plot(t, rv[:, 0], 'b-', label='Primary Fit')
-        if orb.obj['nrv2'] > 0:
-            rv2_corr = orb.rv2[:, 1] - rv_offset_for_points(orb.rv2_source, len(orb.rv2))
-            ax2.errorbar(orb.rv2[:, 0], rv2_corr, yerr=orb.rv2[:, 2], fmt='ro', label='Secondary RV')
-            ax2.plot(t, rv[:, 1], 'r--', label='Secondary Fit')
 
-        ax2.set_xlabel('Time (JD)')
-        ax2.set_ylabel('Radial Velocity (km/s)')
-        ax2.set_title(f"RV Curve of {orb.obj['name']} vs Time")
-        ax2.legend()
-        figs.append(fig2)
+def _rv_sets():
+    """(label, colour, model column, observations corrected for offsets) per component."""
+    sets = []
+    for label, colour, k, data, sources, n in (
+            ('Primary', PRIMARY_COLOUR, 0, orb.rv1, orb.rv1_source, orb.obj['nrv1']),
+            ('Secondary', SECONDARY_COLOUR, 1, orb.rv2, orb.rv2_source, orb.obj['nrv2'])):
+        if n > 0:
+            rv = data[:, 1] - rv_offset_for_points(sources, len(data))
+            sets.append((label, colour, k, data[:, 0], rv, data[:, 2]))
+    return sets
 
-        # --- RV vs Phase Plot ---
-        fig3, ax3 = plt.subplots(figsize=(8, 5))
-        phases = np.linspace(0, 1, 100)
-        t_phase = phases * orb.el[0] + orb.el[1]
-        rv_phase = eph(orb.el, t_phase, rv=True)
 
-        if orb.obj['nrv1'] > 0:
-            phase1 = ((orb.rv1[:, 0] - orb.el[1]) / orb.el[0]) % 1
-            rv1_corr = orb.rv1[:, 1] - rv_offset_for_points(orb.rv1_source, len(orb.rv1))
-            ax3.errorbar(phase1, rv1_corr, yerr=orb.rv1[:, 2], fmt='bo', label='Primary RV')
-            ax3.plot(phases, rv_phase[:, 0], 'b-', label='Primary Fit')
-        if orb.obj['nrv2'] > 0:
-            phase2 = ((orb.rv2[:, 0] - orb.el[1]) / orb.el[0]) % 1
-            rv2_corr = orb.rv2[:, 1] - rv_offset_for_points(orb.rv2_source, len(orb.rv2))
-            ax3.errorbar(phase2, rv2_corr, yerr=orb.rv2[:, 2], fmt='ro', label='Secondary RV')
-            ax3.plot(phases, rv_phase[:, 1], 'r--', label='Secondary Fit')
+def _phases(t):
+    return ((np.asarray(t) - orb.el[1]) / orb.el[0]) % 1.0
 
-        ax3.set_xlabel('Phase')
-        ax3.set_ylabel('Radial Velocity (km/s)')
-        ax3.set_title(f"RV Curve of {orb.obj['name']} vs Phase")
-        ax3.legend()
-        figs.append(fig3)
 
-    return figs
+def _repeat_edges(phase, *columns, margin=0.1):
+    """Copies of the points within `margin` of phase 0 or 1, shifted by one
+    cycle, so that a plot from -margin to 1+margin shows every point."""
+    low, high = phase < margin, phase > 1 - margin
+    shifted = np.concatenate([phase[low] + 1, phase[high] - 1])
+    return (shifted,) + tuple(np.concatenate([c[low], c[high]]) for c in columns)
 
-def _residual_panel_fig(t_obs, resid, marker, ylabel, boxtitle):
-    """One residual panel (scatter vs epoch + a side boxplot), as its own
-    figure so Δρ and Δθ can be shown/saved separately."""
+
+def rv_time_figure():
+    """Radial velocities and the fitted curves against time (MJD)."""
+    sets = _rv_sets()
+    epochs = np.concatenate([s[3] for s in sets])
+    span = np.ptp(epochs) or orb.el[0]
+    t = np.linspace(epochs.min() - 0.02 * span, epochs.max() + 0.02 * span, 3000)
+    model = eph(orb.el, t, rv=True)
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for label, colour, k, ep, rv, err in sets:
+        ax.errorbar(_epochs_as_mjd(ep), rv, yerr=err, fmt='o', ms=4, color=colour,
+                    label=f'{label} RV')
+        ax.plot(_epochs_as_mjd(t), model[:, k], CURVE_STYLE[k], color=colour, lw=1.1,
+                label=f'{label} fit')
+    ax.set_xlabel('Time (MJD)')
+    ax.set_ylabel('Radial velocity (km/s)')
+    ax.set_title(f"Radial velocities of {orb.obj['name']}")
+    fig.legend(loc='lower center', ncol=4, fontsize=8, frameon=False)
+    fig.subplots_adjust(left=0.10, right=0.97, top=0.92, bottom=0.20)
+    return fig
+
+
+def rv_phase_figure():
+    """Radial velocities against orbital phase, from -0.1 to 1.1, with the
+    systemic velocity V0 and V0 +/- 1 sigma."""
+    phase = np.linspace(-0.1, 1.1, 1201)
+    model = eph(orb.el, orb.el[1] + orb.el[0] * phase, rv=True)
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for edge in ((-0.1, 0.0), (1.0, 1.1)):
+        ax.axvspan(*edge, color='0.93', zorder=0)
+    V0, sV0 = orb.el[9], orb.elerr[9]
+    value, error = round_to_error(V0, sV0)
+    ax.axhline(V0, color='k', lw=0.9,
+               label=f'$V_0$ = {value} ± {error} km/s' if error else f'$V_0$ = {value} km/s')
+    if sV0 > 0:
+        for sign in (1, -1):
+            ax.axhline(V0 + sign * sV0, color='k', lw=0.7, ls='--',
+                       label=r'$V_0 \pm 1\sigma$' if sign > 0 else None)
+    for label, colour, k, ep, rv, err in _rv_sets():
+        ph = _phases(ep)
+        ax.errorbar(ph, rv, yerr=err, fmt='o', ms=4, color=colour, label=f'{label} RV')
+        ph2, rv2, err2 = _repeat_edges(ph, rv, err)
+        ax.errorbar(ph2, rv2, yerr=err2, fmt='o', ms=4, color=colour, mfc='white', alpha=0.8)
+        ax.plot(phase, model[:, k], CURVE_STYLE[k], color=colour, lw=1.1, label=f'{label} fit')
+    ax.set_xlim(-0.1, 1.1)
+    ax.set_xlabel('Orbital phase (0 = periastron; shaded: repeated points)')
+    ax.set_ylabel('Radial velocity (km/s)')
+    ax.set_title(f"Radial velocities of {orb.obj['name']} against phase")
+    fig.legend(loc='lower center', ncol=3, fontsize=8, frameon=False)
+    fig.subplots_adjust(left=0.10, right=0.97, top=0.92, bottom=0.24)
+    return fig
+
+
+def rv_residual_figure():
+    """Velocity residuals (observed minus fitted) against orbital phase, one
+    panel per component, with the zero line and +/- the rms residual."""
+    sets = _rv_sets()
+    fig, axes = plt.subplots(len(sets), 1, figsize=(8, 1.2 + 2.6 * len(sets)),
+                             sharex=True, squeeze=False)
+    for ax, (label, colour, k, ep, rv, err) in zip(axes[:, 0], sets):
+        resid = rv - eph(orb.el, ep, rv=True)[:, k]
+        rms = _rms(resid)
+        for edge in ((-0.1, 0.0), (1.0, 1.1)):
+            ax.axvspan(*edge, color='0.93', zorder=0)
+        ax.axhline(0, color='k', lw=0.8)
+        for sign in (1, -1):
+            ax.axhline(sign * rms, color='0.3', lw=0.9, ls='--',
+                       label=f'± rms = {rms:.2f} km/s' if sign > 0 else None)
+        ph = _phases(ep)
+        ax.errorbar(ph, resid, yerr=err, fmt='o', ms=4, color=colour)
+        ph2, res2, err2 = _repeat_edges(ph, resid, err)
+        ax.errorbar(ph2, res2, yerr=err2, fmt='o', ms=4, color=colour, mfc='white', alpha=0.8)
+        limit = 1.15 * max(np.max(np.abs(resid) + err), rms)
+        ax.set_ylim(-limit, limit)
+        ax.set_ylabel(f'{label} O−C (km/s)')
+        ax.legend(loc='upper right', fontsize=8)
+    axes[0, 0].set_title(f"Velocity residuals of {orb.obj['name']}")
+    axes[-1, 0].set_xlim(-0.1, 1.1)
+    axes[-1, 0].set_xlabel('Orbital phase (0 = periastron; shaded: repeated points)')
+    fig.tight_layout()
+    return fig
+
+
+def _residual_panel_fig(t_obs, resid, marker, ylabel, boxtitle, unit='', err=None):
+    """One residual panel (scatter against epoch with 1-sigma error bars, and
+    a side boxplot), with a symmetric vertical axis and dashed lines at
+    +/- the rms residual (unweighted)."""
+    resid = np.asarray(resid, dtype=float)
+    err = np.zeros_like(resid) if err is None else np.asarray(err, dtype=float)
+    rms = _rms(resid)
+    limit = 1.15 * max(np.max(np.abs(resid) + err), rms) if len(resid) else 1.0
     fig = plt.figure(figsize=(8, 4))
     gs = fig.add_gridspec(1, 2, width_ratios=[3, 1], wspace=0.2)
 
     ax0 = fig.add_subplot(gs[0, 0])
     ax0.axhline(0, color='k', linewidth=0.8)
-    ax0.scatter(t_obs, resid, marker=marker, s=30)
+    for sign in (1, -1):
+        ax0.axhline(sign * rms, color='0.3', lw=0.9, ls='--',
+                    label=f'± rms = {rms:.2g}{unit}' if sign > 0 else None)
+    ax0.errorbar(t_obs, resid, yerr=err, fmt='none', ecolor=PRIMARY_COLOUR, alpha=0.5,
+                 lw=1.0, zorder=2)
+    ax0.scatter(t_obs, resid, marker=marker, s=40, color=PRIMARY_COLOUR, zorder=3)
+    ax0.set_ylim(-limit, limit)
     ax0.set_ylabel(ylabel)
     ax0.xaxis.set_major_locator(MaxNLocator(nbins=6))
     ax0.xaxis.set_major_formatter(lambda x, pos: f"{x:.0f}")
     ax0.set_xlabel('Epoch (year)')
+    ax0.legend(loc='upper right', fontsize=8)
 
     ax1 = fig.add_subplot(gs[0, 1])
-    ax1.boxplot(resid, vert=True, widths=0.6)
+    ax1.boxplot(resid, widths=0.6)   # vertical, the default
+    for sign in (1, -1):
+        ax1.axhline(sign * rms, color='0.3', lw=0.9, ls='--')
     ax1.set_xticks([])
     ax1.set_title(boxtitle)
-    ax1.set_ylim(ax0.get_ylim())
+    ax1.set_ylim(-limit, limit)
 
     fig.subplots_adjust(left=0.10, right=0.98, bottom=0.16, top=0.88, wspace=0.25)
     return fig
 
 
 def residual_plots():
-    """
-    HM: (11/06/2025)
-    Residual plots Δθ (°) and Δρ (arcsec) vs epoch, plus side boxplots,
-    as two separate figures.
-    Using the same pos[] array and fitted orbit in orb.el.
-    Returns (fig_rho, fig_theta).
-    """
-    # get observation epochs and compute fitted values
-    t_obs   = orb.pos[:, 0]
-    res_obs = eph(orb.el, t_obs, rho=True)    # columns: [θ_fit, ρ_fit]
-    theta_fit, rho_fit = res_obs[:, 0], res_obs[:, 1]
-
-    # observed values
-    theta_obs = orb.pos[:, 1]    # PA in degrees
-    rho_obs   = orb.pos[:, 2]    # separation in arcsec
-
-    # residuals
-    dtheta = theta_obs - theta_fit
-    # wrap into [-180,180)
-    dtheta = (dtheta + 180) % 360 - 180
-
-    drho = rho_obs - rho_fit
-
-    fig_rho = _residual_panel_fig(t_obs, drho, '^', r'$\Delta\rho\,$(″)', 'ρ residuals')
-    fig_theta = _residual_panel_fig(t_obs, dtheta, '*', r'$\Delta\theta\,$(°)', 'θ residuals')
+    """Residuals in separation and position angle against epoch, each with a
+    side boxplot, as two figures.  Returns (fig_rho, fig_theta)."""
+    t_obs = orb.pos[:, 0]
+    fitted = eph(orb.el, t_obs, rho=True)          # columns: theta, rho
+    dtheta = _wrap_deg_diff(orb.pos[:, 1] - fitted[:, 0])
+    drho = orb.pos[:, 2] - fitted[:, 1]
+    years = _epochs_as_years(t_obs)
+    sigma_rho = orb.pos[:, 3]
+    sigma_theta = np.degrees(sigma_rho / orb.pos[:, 2])   # as weighted in the fit
+    fig_rho = _residual_panel_fig(years, drho, '^', r'$\Delta\rho\,$(″)', 'ρ residuals',
+                                  '″', sigma_rho)
+    fig_theta = _residual_panel_fig(years, dtheta, '*', r'$\Delta\theta\,$(°)', 'θ residuals',
+                                    '°', sigma_theta)
     return fig_rho, fig_theta
 
 
-def orbplot(ps=False):
-    global orb
-    name = orb.obj['fname'].split('.')[0]
-
+def _figures():
+    """(file suffix, figure) for every figure the data allow."""
+    figs = []
     if orb.obj['npos'] > 0:
-        plt.figure(figsize=(6, 6))
-        time = np.linspace(0, orb.el[0], 100) + orb.el[1]
-        xye = eph(orb.el, time)
-        gr = 180 / np.pi
-        xobs = -orb.pos[:, 2] * np.sin(orb.pos[:, 1] / gr)
-        yobs = orb.pos[:, 2] * np.cos(orb.pos[:, 1] / gr)
-        xy0 = eph(orb.el, orb.pos[:, 0])
-        # HM:─── overlay the *initial* orbit in red dotted ───
-        xye_init = eph(orb.initial_el, time)
-        plt.plot(-xye_init[:, 1], xye_init[:, 0], 'r:', label='Initial Orbit')
-        # ─── now plot the fitted orbit ───
-
-        plt.plot(-xye[:, 1], xye[:, 0], 'k-', label='Orbit')
-        ax = plt.gca()
-
-        # HM:--- exact node‐lines by projecting the actual ellipse points --- 
-        # get the on‐sky (x,y) arrays for the 200‐point ellipse
-        xye_fit  = eph(orb.el,       time, rho=True)
-        xye_init = eph(orb.initial_el, time, rho=True)
-        X_fit  = - xye_fit[:,1]  * np.sin(np.deg2rad(xye_fit[:,0]))
-        Y_fit  =   xye_fit[:,1]  * np.cos(np.deg2rad(xye_fit[:,0]))
-        X_init = - xye_init[:,1] * np.sin(np.deg2rad(xye_init[:,0]))
-        Y_init =   xye_init[:,1] * np.cos(np.deg2rad(xye_init[:,0]))
-    
-        # direction vectors for Ω
-        Ω0 = np.deg2rad(orb.initial_el[4])
-        dir0 = np.array([ np.cos(Ω0), np.sin(Ω0) ])
-        Ω1 = np.deg2rad(orb.el[4])
-        dir1 = np.array([ np.cos(Ω1), np.sin(Ω1) ])
-    
-        # project every ellipse point onto dir0/dir1
-        s0 = X_init*dir0[0] + Y_init*dir0[1]
-        s1 = X_fit *dir1[0] + Y_fit *dir1[1]
-    
-        # find min/max along that direction
-        p0 = np.outer([s0.min(), s0.max()], dir0)    # shape (2,2)
-        p1 = np.outer([s1.min(), s1.max()], dir1)
-    
-        # draw exactly‑sized node lines
-        ax.plot(p0[:,0], p0[:,1], ':', color='fuchsia',  label='Initial line of nodes')
-        ax.plot(p1[:,0], p1[:,1], ':', color='black', label='Fitted line of nodes')
-        ax.legend()
-
-        
-        plt.plot(xobs, yobs, 'bs', label='Observations')
-        for i in range(len(xobs)):
-            plt.plot([xobs[i], -xy0[i, 1]], [yobs[i], xy0[i, 0]], 'k--')
-            year = int(round(orb.pos[i, 0]))
-            plt.text(xobs[i], yobs[i], str(year), fontsize=8)
-        plt.plot([0], [0], 'r*', markersize=10, label='Center')
-        plt.xlabel('X, arcsec (East)')
-        plt.ylabel('Y, arcsec (North)')
-        plt.title(f"Visual Orbit of {orb.obj['name']}")
-        plt.axis('equal')
-        plt.legend()
-        if ps:
-            plt.savefig(f"{name}_POS.png")
-            #files.download(f"{name}_POS.png")
-        #st.pyplot(plt.gcf())
-
+        figs.append(('POS', orbit_figure()))
     if orb.obj['nrv1'] > 0 or orb.obj['nrv2'] > 0:
-        plt.figure(figsize=(8, 6))
-        t = np.linspace(min(np.concatenate([orb.rv1[:, 0] if orb.obj['nrv1'] > 0 else np.array([]),
-                                           orb.rv2[:, 0] if orb.obj['nrv2'] > 0 else np.array([])])),
-                       max(np.concatenate([orb.rv1[:, 0] if orb.obj['nrv1'] > 0 else np.array([]),
-                                           orb.rv2[:, 0] if orb.obj['nrv2'] > 0 else np.array([])])),
-                       100)
-        rv = eph(orb.el, t, rv=True)
+        figs += [('RV_time', rv_time_figure()), ('RV_phase', rv_phase_figure()),
+                 ('RV_residuals', rv_residual_figure())]
+    return figs
 
-        if orb.obj['nrv1'] > 0:
-            rv1_corr = orb.rv1[:, 1] - rv_offset_for_points(orb.rv1_source, len(orb.rv1))
-            plt.errorbar(orb.rv1[:, 0], rv1_corr, yerr=orb.rv1[:, 2], fmt='bo', label='Primary RV')
-        if orb.obj['nrv2'] > 0:
-            rv2_corr = orb.rv2[:, 1] - rv_offset_for_points(orb.rv2_source, len(orb.rv2))
-            plt.errorbar(orb.rv2[:, 0], rv2_corr, yerr=orb.rv2[:, 2], fmt='ro', label='Secondary RV')
 
-        if orb.obj['nrv1'] > 0:
-            plt.plot(t, rv[:, 0], 'b-', label='Primary Fit')
-        if orb.obj['nrv2'] > 0:
-            plt.plot(t, rv[:, 1], 'r--', label='Secondary Fit')
+def orbplot_streamlit():
+    """The diagnostic figures as a list of Matplotlib figures."""
+    return [fig for _, fig in _figures()]
 
-        plt.xlabel('Time (JD)')
-        plt.ylabel('Radial Velocity (km/s)')
-        plt.title(f"RV Curve of {orb.obj['name']} vs Time")
-        plt.legend()
+
+def orbplot(ps=False):
+    """Draw the diagnostic figures; with ps=True also save them as PNG files."""
+    name = orb.obj['fname'].split('.')[0]
+    for suffix, fig in _figures():
         if ps:
-            plt.savefig(f"{name}_RV_time.png")
-            #files.download(f"{name}_RV_time.png")
-        #st.pyplot(plt.gcf())
+            fig.savefig(f"{name}_{suffix}.png", dpi=200)
 
-        plt.figure(figsize=(8, 6))
-        t_phase = np.linspace(0, orb.el[0], 100) + orb.el[1]
-        rv = eph(orb.el, t_phase, rv=True)
-        phases = np.linspace(0, 1, 100)
-
-        if orb.obj['nrv1'] > 0:
-            phase1 = ((orb.rv1[:, 0] - orb.el[1]) / orb.el[0]) % 1
-            phase1[phase1 < 0] += 1
-            rv1_corr = orb.rv1[:, 1] - rv_offset_for_points(orb.rv1_source, len(orb.rv1))
-            plt.errorbar(phase1, rv1_corr, yerr=orb.rv1[:, 2], fmt='bo', label='Primary RV')
-        if orb.obj['nrv2'] > 0:
-            phase2 = ((orb.rv2[:, 0] - orb.el[1]) / orb.el[0]) % 1
-            phase2[phase2 < 0] += 1
-            rv2_corr = orb.rv2[:, 1] - rv_offset_for_points(orb.rv2_source, len(orb.rv2))
-            plt.errorbar(phase2, rv2_corr, yerr=orb.rv2[:, 2], fmt='ro', label='Secondary RV')
-
-        if orb.obj['nrv1'] > 0:
-            plt.plot(phases, rv[:, 0], 'b-', label='Primary Fit')
-        if orb.obj['nrv2'] > 0:
-            plt.plot(phases, rv[:, 1], 'r--', label='Secondary Fit')
-
-        plt.xlabel('Phase')
-        plt.ylabel('Radial Velocity (km/s)')
-        plt.title(f"RV Curve of {orb.obj['name']} vs Phase")
-        plt.legend()
-        if ps:
-            plt.savefig(f"{name}_RV_phase.png")
-            #files.download(f"{name}_RV_phase.png")
-        #st.pyplot(plt.gcf())
 
 def rv_offset_for_points(sources, n):
     """Fitted zero-point offset for each of n RV points, looked up by
@@ -905,6 +956,69 @@ def rv_offset_for_points(sources, n):
         return np.zeros(n)
     return np.array([orb.el[orb.rv_offset_index[s]] if s in orb.rv_offset_index else 0.0
                       for s in sources])
+
+# Optimisers.  'bounded' is SciPy's trust-region-reflective method with the
+# physical limits below; 'lm' is SciPy's Levenberg-Marquardt (MINPACK),
+# which has no bounds and only refuses unphysical trial orbits.
+FIT_METHODS = ('bounded', 'lm')
+DEFAULT_FIT_METHOD = 'bounded'
+
+
+def physical_bounds(ranges=None):
+    """Lower and upper limits on every element of orb.el for a bounded fit.
+
+    The physical limits are P > 0, a > 0, 0 <= e < 1, K1 >= 0, K2 >= 0 and
+    0 <= i <= 180 deg.  The node and the argument of periastron are not
+    bounded: they are periodic, and a fixed interval such as [0, 360) would
+    put an artificial wall in the way of a solution near 0 or 360 deg.
+    They are reduced to [0, 360) after the fit instead.
+
+    `ranges` narrows the limits by element name, for example
+    {'P': (10, 13), 'a': (0.1, None)}; None leaves that end open.
+    """
+    n = len(orb.el)
+    lower = np.full(n, -np.inf)
+    upper = np.full(n, np.inf)
+    lower[0] = lower[3] = 1e-12            # P, a
+    lower[2], upper[2] = 0.0, 0.999999     # e
+    lower[6], upper[6] = 0.0, 180.0        # i
+    lower[7] = lower[8] = 0.0              # K1, K2
+    for name, limits in (ranges or {}).items():
+        if name not in orb.elname:
+            raise ValueError(f"Unknown element {name!r} in the fit ranges; "
+                             f"expected one of {', '.join(orb.elname)}.")
+        k = orb.elname.index(name)
+        lo, hi = limits
+        if lo is not None:
+            lower[k] = max(lower[k], float(lo))
+        if hi is not None:
+            upper[k] = min(upper[k], float(hi))
+        if not lower[k] < upper[k]:
+            raise ValueError(f"The range for {name} is empty: {lower[k]} to {upper[k]}.")
+    return lower, upper
+
+
+def _canonical_inclination(i):
+    """Reduce i to [0, 180] deg.  The model depends on i only through cos i,
+    so i and -i (or 360 - i) describe the same orbit.  Returns the reduced
+    value and whether the sign of i was reversed."""
+    i = i % 360.0
+    return (360.0 - i, True) if i > 180.0 else (i, False)
+
+
+def _canonical_angles():
+    """Put Omega and omega in [0, 360) and i in [0, 180] after a fit.
+
+    Each change is an exact symmetry of the model.  When i changes sign, the
+    covariance terms between i and the other elements change sign too.
+    """
+    orb.el[4] %= 360.0
+    orb.el[5] %= 360.0
+    orb.el[6], reversed_ = _canonical_inclination(orb.el[6])
+    if reversed_ and orb.cov is not None:
+        orb.cov[6, :] *= -1.0
+        orb.cov[:, 6] *= -1.0
+
 
 # Fit orbital elements
 def alleph(params, i):
@@ -977,8 +1091,26 @@ def alleph(params, i):
         return np.concatenate([[res], deriv[selfit]])
     return np.zeros(len(selfit) + 1)
 
-def fitorb(rms_only=False):
+def fitorb(rms_only=False, method=None, ranges=None):
+    """Fit the free elements (orb.fixel > 0) to all observations.
+
+    method : 'bounded' (the default) or 'lm'
+        'bounded' uses SciPy's trust-region-reflective algorithm with the
+        physical limits of physical_bounds(): P > 0, a > 0, 0 <= e < 1,
+        K1, K2 >= 0 and 0 <= i <= 180 deg.  'lm' uses SciPy's
+        Levenberg-Marquardt algorithm, which has no bounds and only rejects
+        unphysical trial orbits; it can stall against that limit (for
+        example at e = 0) when started far from the solution.
+    ranges : dict, optional
+        Further limits for a bounded fit by element name, for example
+        {'P': (10, 13), 'a': (0.1, 0.3)}.  Only used with method='bounded'.
+    """
     global orb
+    method = DEFAULT_FIT_METHOD if method is None else str(method).lower()
+    if method not in FIT_METHODS:
+        raise ValueError(f"Unknown fit method {method!r}; use one of {', '.join(FIT_METHODS)}.")
+    if ranges and method != 'bounded':
+        raise ValueError("Ranges for the elements need method='bounded'.")
     npos = orb.obj['npos']
     nrv1 = orb.obj['nrv1']
     nrv2 = orb.obj['nrv2']
@@ -1046,22 +1178,33 @@ def fitorb(rms_only=False):
     if rms_only or len(selfit) == 0:
         y1 = np.array([alleph(par, i)[0] for i in range(n)])
     else:
-        if orb.fixel[2] and orb.el[2] >= 0.85:
-            # Highly eccentric systems need physical bounds throughout the
-            # fit; keep LM for the ordinary cases and existing diagnostics.
-            lower = np.full(len(selfit), -np.inf)
-            upper = np.full(len(selfit), np.inf)
-            for k, idx in enumerate(selfit):
-                if idx in (0, 3):
-                    lower[k] = 1e-12
-                if idx == 2:
-                    lower[k], upper[k] = 0.0, 0.999999
+        if method == 'bounded':
+            lower, upper = physical_bounds(ranges)
+            lower, upper = lower[selfit], upper[selfit]
+            par = par.copy()
+            if 6 in selfit:   # same orbit, inside the 0-180 deg limit
+                k_i = list(selfit).index(6)
+                par[k_i] = _canonical_inclination(par[k_i])[0]
+            outside = [orb.elname[idx] for k, idx in enumerate(selfit)
+                       if not lower[k] <= par[k] <= upper[k]]
+            if outside:
+                raise ValueError(
+                    "The starting value of " + ", ".join(outside) + " lies outside its "
+                    "allowed range; change the starting value or the range.")
+            print("Optimiser: bounded trust-region-reflective (SciPy 'trf')")
             result = least_squares(residuals, par, method='trf',
                                    bounds=(lower, upper), max_nfev=1000,
                                    ftol=1e-10, xtol=1e-10, verbose=0)
+            at_limit = [orb.elname[selfit[k]] for k in np.where(result.active_mask != 0)[0]]
+            if at_limit:
+                print("Warning: " + ", ".join(at_limit) + " ended at a limit of its allowed "
+                      "range; the uncertainty quoted for it is only a local approximation.")
         else:
+            print("Optimiser: Levenberg-Marquardt (SciPy 'lm'), no bounds")
             result = least_squares(residuals, par, method='lm',
                                    max_nfev=1000, ftol=1e-10, xtol=1e-10, verbose=0)
+        orb.obj['fit_method'] = method
+        orb.obj['nfev'] = int(result.nfev)
         if not result.success or not np.isfinite(result.x).all():
             raise RuntimeError(f"Orbital optimizer did not converge: {result.message}")
         trial_el = orb.el.copy()
@@ -1126,6 +1269,7 @@ def fitorb(rms_only=False):
         else:
             print("Warning: Not enough degrees of freedom for error estimation")
             orb.elerr[selfit] = np.zeros(len(selfit))
+        _canonical_angles()
 
     wt = 1 / err**2
     theta_diff = yy - y1
@@ -1293,20 +1437,29 @@ def derived_quantities(n_samples=200_000, seed=20260811):
     cov = getattr(orb, 'cov', None)
     if cov is not None and n_samples and cov.shape == (len(orb.el), len(orb.el)):
         free = np.where(np.diag(cov) > 0)[0]
+        sub = cov[np.ix_(free, free)]
+        eigen = np.linalg.eigvalsh(sub) if len(free) else np.zeros(1)
+        if not len(free) or eigen.min() < -1e-9 * max(eigen.max(), 0.0):
+            # A covariance that is not positive semi-definite comes from an
+            # ill-conditioned fit; random draws from it would mean nothing.
+            result['monte_carlo'] = {'skipped': 'covariance not positive definite'}
+            return result
         draws = np.tile(orb.el, (n_samples, 1))
         rng = np.random.default_rng(seed)
-        draws[:, free] = rng.multivariate_normal(orb.el[free], cov[np.ix_(free, free)],
-                                                 size=n_samples)
+        draws[:, free] = rng.multivariate_normal(orb.el[free], sub, size=n_samples)
         Ps, es, as_, is_, K1s, K2s = (draws[:, k] for k in (0, 2, 3, 6, 7, 8))
         ok = (Ps > 0) & (es >= 0) & (es < 1) & (K1s > 0) & (K2s > 0)
         if astrometry:
             ok &= (as_ > 0) & (np.abs(np.sin(np.radians(is_))) > 1e-6)
         if ok.sum() > 1:
-            sample = _derived_arrays(Ps[ok], es[ok], as_[ok], is_[ok],
-                                     K1s[ok], K2s[ok], T, unit, astrometry)
+            with np.errstate(over='ignore', divide='ignore', invalid='ignore'):
+                sample = _derived_arrays(Ps[ok], es[ok], as_[ok], is_[ok],
+                                         K1s[ok], K2s[ok], T, unit, astrometry)
             for k, values in sample.items():
-                result[k]['mean'] = float(np.mean(values))
-                result[k]['error'] = float(np.std(values, ddof=1))
+                values = values[np.isfinite(values)]
+                if len(values) > 1:
+                    result[k]['mean'] = float(np.mean(values))
+                    result[k]['error'] = float(np.std(values, ddof=1))
         result['monte_carlo'] = {'n_samples': int(n_samples),
                                  'n_rejected': int((~ok).sum()), 'seed': seed}
     return result
@@ -1338,9 +1491,11 @@ def format_derived_quantities(derived):
     if derived is None:
         return ["Masses and orbital parallax need both velocity curves (K1, K2 > 0)."]
     mc = derived.get('monte_carlo')
-    if mc:
+    if mc and 'skipped' not in mc:
         lines = [f"Derived quantities (best fit ± 1σ; the uncertainty and the mean "
                  f"come from {mc['n_samples']} draws from the full covariance):"]
+    elif mc:
+        lines = [f"Derived quantities (best fit; no uncertainties: the {mc['skipped']}):"]
     else:
         lines = ["Derived quantities (best fit; no covariance, so no uncertainties):"]
     for key, label in DERIVED_LABELS.items():
