@@ -149,6 +149,36 @@
 
       <div class="spacer"></div>
 
+      <div>
+        <label style="font-weight:800; display:block; margin-bottom:8px;">Fitting method</label>
+        <label style="display:block; margin-bottom:6px;" title="SciPy trust-region-reflective fit with physical limits">
+          <input type="radio" name="fit_method" value="bounded" checked>
+          Bounded (recommended): keeps 0 ≤ e &lt; 1, 0° ≤ i ≤ 180°, P, a &gt; 0 and K1, K2 ≥ 0
+          throughout the fit
+        </label>
+        <label style="display:block;" title="SciPy Levenberg–Marquardt fit, as in version 1.0">
+          <input type="radio" name="fit_method" value="lm">
+          Levenberg–Marquardt (no limits; as in version 1.0)
+        </label>
+      </div>
+
+      <div class="spacer"></div>
+
+      <div>
+        <label style="font-weight:800; display:block; margin-bottom:8px;">Position angles</label>
+        <label style="display:block; margin-bottom:6px;">
+          <input type="radio" name="precess" value="file" checked>
+          Precess to J2000.0 (needs RA and Dec in the file; skipped if the file says
+          <code>Precess: no</code>)
+        </label>
+        <label style="display:block;">
+          <input type="radio" name="precess" value="no">
+          Use them as given (already referred to J2000.0)
+        </label>
+      </div>
+
+      <div class="spacer"></div>
+
       <details class="glossary">
         <summary>❔ What do P, T, e, a… mean?</summary>
         <div class="glossary-body">
@@ -186,6 +216,8 @@
     <ul class="subtitle">
       <li>The best-fit orbital elements, each with an uncertainty (± error)</li>
       <li>Interactive orbit and radial-velocity plots, plus residuals (how far the fit misses each point)</li>
+      <li>With both velocity curves and astrometry: the orbital parallax, distance and masses
+        measured by the fit itself, with uncertainties</li>
       <li>If a parallax is given: the stars' physical masses, in solar masses</li>
       <li>A downloadable results file (<code>*_output.csv</code>) and a PDF report</li>
     </ul>

@@ -249,9 +249,32 @@ def compute_derived(elements, stats, override_key=None, override_value=None):
     return out
 
 
-def _residual_panel(t_obs, resid, name, symbol, axis_label, title):
-    """One residual panel: scatter vs epoch + a side boxplot. Split out as
-    its own figure so Δρ and Δθ can be shown/downloaded independently."""
+def _as_json(fig):
+    return json.dumps(fig, cls=PlotlyJSONEncoder)
+
+
+def _shade_repeated_phases(fig, **where):
+    """Grey bands over phases below 0 and above 1, where points are repeated."""
+    for x0, x1 in ((-0.1, 0.0), (1.0, 1.1)):
+        fig.add_vrect(x0=x0, x1=x1, fillcolor="lightgrey", opacity=0.35,
+                      line_width=0, layer="below", **where)
+
+
+def _rms_lines(fig, rms, label, **where):
+    """Zero line and dashed lines at +/- the rms residual."""
+    dashed = dict(color="dimgrey", width=1, dash="dash")
+    fig.add_hline(y=0, line=dict(color="black", width=1), **where)
+    fig.add_hline(y=rms, line=dashed, annotation_text=label,
+                  annotation_position="top right", **where)
+    fig.add_hline(y=-rms, line=dashed, **where)
+
+
+def _residual_panel(t_obs, resid, name, symbol, axis_label, title, err=None, unit=""):
+    """One residual panel: residuals against epoch with error bars, a side
+    boxplot, a symmetric vertical axis and dashed lines at +/- the rms."""
+    resid = np.asarray(resid, dtype=float)
+    err = np.zeros_like(resid) if err is None else np.asarray(err, dtype=float)
+    rms = backend._rms(resid)
     fig = make_subplots(
         rows=1,
         cols=2,
@@ -266,27 +289,27 @@ def _residual_panel(t_obs, resid, name, symbol, axis_label, title):
             y=resid,
             mode="markers",
             name=axis_label,
-            marker=dict(size=8, symbol=symbol),
+            error_y=dict(type="data", array=err, visible=True, thickness=1),
+            marker=dict(size=9, symbol=symbol, color=backend.PRIMARY_COLOUR),
         ),
         row=1,
         col=1,
     )
-    fig.add_hline(y=0, row=1, col=1)
+    _rms_lines(fig, rms, f"± rms = {rms:.2g}{unit}", row=1, col=1)
     fig.add_trace(go.Box(y=resid, name=axis_label, boxpoints=False), row=1, col=2)
-
     fig.update_yaxes(title_text=axis_label, row=1, col=1)
     fig.update_xaxes(title_text="Epoch (year)", row=1, col=1)
 
-    y = [float(np.nanmin(resid)), float(np.nanmax(resid))]
-    if np.isfinite(y).all() and y[0] != y[1]:
-        pad = 0.08 * (y[1] - y[0])
-        fig.update_yaxes(range=[y[0] - pad, y[1] + pad], row=1, col=1)
-        fig.update_yaxes(range=[y[0] - pad, y[1] + pad], row=1, col=2)
+    if len(resid):
+        limit = 1.15 * max(float(np.max(np.abs(resid) + err)), rms)
+        if limit > 0:
+            for col in (1, 2):
+                fig.update_yaxes(range=[-limit, limit], row=1, col=col)
 
     fig.update_layout(
         title=f"{title} vs Epoch: {name}",
         height=420,
-        legend=dict(orientation="h"),
+        showlegend=False,
         margin=dict(l=40, r=20, t=70, b=40),
     )
     return fig
@@ -294,297 +317,202 @@ def _residual_panel(t_obs, resid, name, symbol, axis_label, title):
 
 def residuals_plotly(name: str):
     """
-    Two Plotly figures - Δρ residuals and Δθ residuals, each vs epoch with
-    a side boxplot - so they can be viewed/downloaded as separate panels
-    instead of one combined 4-quadrant figure.
+    Two Plotly figures - Δρ residuals and Δθ residuals, each against epoch
+    with a side boxplot - so they can be viewed/downloaded separately.
     Returns (fig_rho, fig_theta), or None if there's no position data.
     """
-    if int(backend.orb.obj.get("npos", 0)) <= 0:
+    orb = backend.orb
+    if int(orb.obj.get("npos", 0)) <= 0:
         return None
-
-    # Observations
-    t_obs = backend.orb.pos[:, 0]
-    theta_obs = backend.orb.pos[:, 1]  # deg
-    rho_obs = backend.orb.pos[:, 2]  # arcsec
-
-    # Fitted values at observed epochs: columns [theta_fit, rho_fit]
-    res_obs = backend.eph(backend.orb.el, t_obs, rho=True)
-    theta_fit, rho_fit = res_obs[:, 0], res_obs[:, 1]
-
-    # Residuals (match backend.residual_plots)
-    dtheta = theta_obs - theta_fit
-    dtheta = (dtheta + 180) % 360 - 180  # wrap to [-180,180)
-    drho = rho_obs - rho_fit
-
-    fig_rho = _residual_panel(
-        t_obs, drho, name, "triangle-up", "Δρ (arcsec)", "Δρ residuals"
-    )
-    fig_theta = _residual_panel(t_obs, dtheta, name, "star", "Δθ (deg)", "Δθ residuals")
+    t_obs = orb.pos[:, 0]
+    fitted = backend.eph(orb.el, t_obs, rho=True)  # columns: theta, rho
+    dtheta = backend._wrap_deg_diff(orb.pos[:, 1] - fitted[:, 0])
+    drho = orb.pos[:, 2] - fitted[:, 1]
+    years = backend._epochs_as_years(t_obs)
+    sigma_rho = orb.pos[:, 3]
+    sigma_theta = np.degrees(sigma_rho / orb.pos[:, 2])  # as weighted in the fit
+    fig_rho = _residual_panel(years, drho, name, "triangle-up", "Δρ (arcsec)",
+                              "Δρ residuals", sigma_rho, "″")
+    fig_theta = _residual_panel(years, dtheta, name, "star", "Δθ (deg)",
+                                "Δθ residuals", sigma_theta, "°")
     return fig_rho, fig_theta
+
+
+def _orbit_plotly(name):
+    """The relative orbit on the sky, north up and east to the left, as in
+    backend.orbit_figure()."""
+    orb = backend.orb
+    el = orb.el
+    P, T = el[0], el[1]
+    t = T + P * np.linspace(0.0, 1.0, 721)
+    east, north = backend._sky_offsets(el, t)
+    fig = go.Figure()
+    init_el = getattr(orb, "initial_el", None)
+    if init_el is not None:
+        e0, n0 = backend._sky_offsets(init_el, t)
+        fig.add_trace(go.Scatter(x=e0, y=n0, mode="lines", name="Initial orbit",
+                                 line=dict(dash="dot", color="grey", width=1),
+                                 hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=east, y=north, mode="lines", name="Fitted orbit",
+                             line=dict(color="black", width=1.5), hoverinfo="skip"))
+    ne, nn = backend.line_of_nodes(el)
+    fig.add_trace(go.Scatter(x=ne, y=nn, mode="lines", name="Line of nodes",
+                             line=dict(dash="dash", color="green", width=1.2)))
+    ae, an = backend._sky_offsets(el, [T, T + P / 2])
+    fig.add_trace(go.Scatter(x=ae, y=an, mode="lines", name="Line of apsides",
+                             line=dict(dash="dashdot", color="purple", width=1.2)))
+    fig.add_trace(go.Scatter(x=ae[:1], y=an[:1], mode="markers", name="Periastron",
+                             marker=dict(symbol="circle-open", size=11, color="purple")))
+
+    theta, rho, sigma = np.radians(orb.pos[:, 1]), orb.pos[:, 2], orb.pos[:, 3]
+    oe, on = rho * np.sin(theta), rho * np.cos(theta)
+    fe, fn = backend._sky_offsets(el, orb.pos[:, 0])
+    xs, ys = [], []
+    for k in range(len(oe)):
+        xs += [oe[k], fe[k], None]
+        ys += [on[k], fn[k], None]
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name="Observed to fitted",
+                             line=dict(color="grey", width=1), hoverinfo="skip"))
+    years = backend._epochs_as_years(orb.pos[:, 0])
+    fig.add_trace(go.Scatter(
+        x=oe, y=on, mode="markers+text", name="Measurements (larger = more precise)",
+        marker=dict(size=1.4 * np.sqrt(backend._marker_areas(sigma)),
+                    color=backend.PRIMARY_COLOUR, line=dict(width=0.6, color="black")),
+        text=[f"{y:.0f}" for y in years], textposition="top right", textfont=dict(size=10),
+        customdata=np.column_stack([years, orb.pos[:, 1], rho, sigma]),
+        hovertemplate=("epoch %{customdata[0]:.3f}<br>θ = %{customdata[1]:.2f}°"
+                       "<br>ρ = %{customdata[2]:.4f}″<br>error %{customdata[3]:.3g}″"
+                       "<extra></extra>"),
+    ))
+    fig.add_trace(go.Scatter(x=[0], y=[0], mode="markers", name="Primary",
+                             marker=dict(symbol="star", size=14, color="black")))
+    motion = "anticlockwise ↺" if backend.moves_anticlockwise(el) else "clockwise ↻"
+    fig.add_annotation(xref="paper", yref="paper", x=0.01, y=0.99, xanchor="left",
+                       yanchor="top", showarrow=False, text=f"Motion: {motion}",
+                       font=dict(size=13), bgcolor="rgba(255,255,255,0.75)")
+    fig.update_layout(
+        title=f"Relative orbit: {name}",
+        xaxis_title="East offset (arcsec); east is to the left",
+        yaxis_title="North offset (arcsec)",
+        height=580,
+        legend=dict(orientation="h"),
+    )
+    fig.update_xaxes(autorange="reversed")
+    fig.update_yaxes(scaleanchor="x", scaleratio=1)  # equal aspect
+    return fig
+
+
+def _rv_time_plotly(name):
+    orb = backend.orb
+    sets = backend._rv_sets()
+    epochs = np.concatenate([s[3] for s in sets])
+    span = float(np.ptp(epochs)) or float(orb.el[0])
+    t = np.linspace(epochs.min() - 0.02 * span, epochs.max() + 0.02 * span, 2000)
+    model = backend.eph(orb.el, t, rv=True)
+    fig = go.Figure()
+    for label, colour, k, ep, rv, err in sets:
+        fig.add_trace(go.Scatter(
+            x=backend._epochs_as_mjd(ep), y=rv, mode="markers", name=f"{label} RV",
+            error_y=dict(type="data", array=err, visible=True),
+            marker=dict(size=7, symbol=("circle", "diamond")[k], color=colour)))
+        fig.add_trace(go.Scatter(
+            x=backend._epochs_as_mjd(t), y=model[:, k], mode="lines", name=f"{label} fit",
+            line=dict(dash=("solid", "dash")[k], color=colour)))
+    fig.update_layout(title=f"RV vs Time: {name}", xaxis_title="Time (MJD)",
+                      yaxis_title="Radial Velocity (km/s)", height=520,
+                      legend=dict(orientation="h"))
+    return fig
+
+
+def _rv_phase_plotly(name):
+    orb = backend.orb
+    phase = np.linspace(-0.1, 1.1, 1201)
+    model = backend.eph(orb.el, orb.el[1] + orb.el[0] * phase, rv=True)
+    fig = go.Figure()
+    _shade_repeated_phases(fig)
+    V0, sV0 = float(orb.el[9]), float(orb.elerr[9])
+    value, error = backend.round_to_error(V0, sV0)
+    fig.add_hline(y=V0, line=dict(color="black", width=1),
+                  annotation_text=f"V0 = {value} ± {error} km/s" if error else f"V0 = {value} km/s",
+                  annotation_position="bottom right")
+    if sV0 > 0:
+        for sign in (1, -1):
+            fig.add_hline(y=V0 + sign * sV0, line=dict(color="black", width=1, dash="dash"))
+    for label, colour, k, ep, rv, err in backend._rv_sets():
+        ph = backend._phases(ep)
+        symbol = ("circle", "diamond")[k]
+        fig.add_trace(go.Scatter(
+            x=ph, y=rv, mode="markers", name=f"{label} RV",
+            error_y=dict(type="data", array=err, visible=True),
+            marker=dict(size=7, symbol=symbol, color=colour)))
+        ph2, rv2, err2 = backend._repeat_edges(ph, rv, err)
+        fig.add_trace(go.Scatter(
+            x=ph2, y=rv2, mode="markers", name=f"{label} RV (repeated)", showlegend=False,
+            error_y=dict(type="data", array=err2, visible=True),
+            marker=dict(size=7, symbol=symbol + "-open", color=colour)))
+        fig.add_trace(go.Scatter(
+            x=phase, y=model[:, k], mode="lines", name=f"{label} fit",
+            line=dict(dash=("solid", "dash")[k], color=colour)))
+    fig.update_layout(title=f"RV vs Phase: {name}",
+                      xaxis_title="Orbital phase (0 = periastron; shaded: repeated points)",
+                      yaxis_title="Radial Velocity (km/s)", height=520,
+                      legend=dict(orientation="h"))
+    fig.update_xaxes(range=[-0.1, 1.1])
+    return fig
+
+
+def _rv_residuals_plotly(name):
+    """Velocity residuals against phase, one row per component."""
+    orb = backend.orb
+    sets = backend._rv_sets()
+    fig = make_subplots(rows=len(sets), cols=1, shared_xaxes=True, vertical_spacing=0.08)
+    for row, (label, colour, k, ep, rv, err) in enumerate(sets, start=1):
+        resid = rv - backend.eph(orb.el, ep, rv=True)[:, k]
+        rms = backend._rms(resid)
+        ph = backend._phases(ep)
+        symbol = ("circle", "diamond")[k]
+        _shade_repeated_phases(fig, row=row, col=1)
+        _rms_lines(fig, rms, f"± rms = {rms:.2f} km/s", row=row, col=1)
+        fig.add_trace(go.Scatter(
+            x=ph, y=resid, mode="markers", name=f"{label} O−C",
+            error_y=dict(type="data", array=err, visible=True),
+            marker=dict(size=7, symbol=symbol, color=colour)), row=row, col=1)
+        ph2, res2, err2 = backend._repeat_edges(ph, resid, err)
+        fig.add_trace(go.Scatter(
+            x=ph2, y=res2, mode="markers", showlegend=False,
+            error_y=dict(type="data", array=err2, visible=True),
+            marker=dict(size=7, symbol=symbol + "-open", color=colour)), row=row, col=1)
+        limit = 1.15 * max(float(np.max(np.abs(resid) + err)), rms)
+        fig.update_yaxes(title_text=f"{label} O−C (km/s)", range=[-limit, limit], row=row, col=1)
+    fig.update_xaxes(range=[-0.1, 1.1])
+    fig.update_xaxes(title_text="Orbital phase (0 = periastron; shaded: repeated points)",
+                     row=len(sets), col=1)
+    fig.update_layout(title=f"RV residuals vs Phase: {name}", height=260 + 220 * len(sets),
+                      legend=dict(orientation="h"))
+    return fig
 
 
 def orbplot_plotly():
     """
-    Plotly replacement for orbplot_streamlit().
+    Plotly versions of the diagnostic figures (see backend.orbit_figure and
+    the other figure builders there).
     Returns a list of dicts: [{title, fig_json}, ...]
     """
+    orb = backend.orb
     figs = []
-    gr = 180 / np.pi
-    name = backend.orb.obj.get("name", backend.orb.obj.get("fname", "Orbit"))
-
-    # ---------- Visual Orbit ----------
-    if int(backend.orb.obj.get("npos", 0)) > 0:
-        # model orbit
-        time = np.linspace(0, backend.orb.el[0], 200) + backend.orb.el[1]
-        xye = backend.eph(backend.orb.el, time)
-        # observed
-        xobs = -backend.orb.pos[:, 2] * np.sin(backend.orb.pos[:, 1] / gr)
-        yobs = backend.orb.pos[:, 2] * np.cos(backend.orb.pos[:, 1] / gr)
-
-        # initial orbit overlay (your code keeps backend.orb.initial_el)
-        fig = go.Figure()
-        # initial orbit overlay (only if available)
-        init_el = getattr(backend.orb, "initial_el", None)
-        if init_el is not None:
-            xye_init = backend.eph(init_el, time)
-            fig.add_trace(
-                go.Scatter(
-                    x=-xye_init[:, 1],
-                    y=xye_init[:, 0],
-                    mode="lines",
-                    name="Initial Orbit",
-                    line=dict(dash="dot"),
-                )
-            )
-        fig.add_trace(
-            go.Scatter(x=-xye[:, 1], y=xye[:, 0], mode="lines", name="Fitted Orbit")
-        )
-        t_obs = backend.orb.pos[:, 0]
-        labels = [f"{t:.2f}" for t in t_obs]
-        fig.add_trace(
-            go.Scatter(
-                x=xobs,
-                y=yobs,
-                mode="markers+text",
-                name="Observed",
-                marker=dict(size=8, symbol="circle"),
-                text=labels,  # time labels
-                textposition="top center",
-                textfont=dict(size=11),
-                hovertemplate="t=%{text}<br>x=%{x:.4f}<br>y=%{y:.4f}<extra></extra>",
-            )
-        )
-        fig.update_layout(
-            title=f"Visual Orbit: {name}",
-            xaxis_title="ΔRA (arcsec)",
-            yaxis_title="ΔDec (arcsec)",
-            width=None,
-            height=520,
-            legend=dict(orientation="h"),
-        )
-        fig.update_yaxes(scaleanchor="x", scaleratio=1)  # equal aspect
-        figs.append(
-            {
-                "title": "Visual Orbit",
-                "fig_json": json.dumps(fig, cls=PlotlyJSONEncoder),
-            }
-        )
-
-    # ---------- RV vs Time ----------
-    if (
-        int(backend.orb.obj.get("nrv1", 0)) > 0
-        or int(backend.orb.obj.get("nrv2", 0)) > 0
-    ):
-        # Build model times over the actual observed RV time span
-        tmin, tmax = None, None
-        if (
-            int(backend.orb.obj.get("nrv1", 0)) > 0
-            and getattr(backend.orb, "rv1", None) is not None
-            and len(backend.orb.rv1) > 0
-        ):
-            tmin = backend.orb.rv1[:, 0].min()
-            tmax = backend.orb.rv1[:, 0].max()
-        if (
-            int(backend.orb.obj.get("nrv2", 0)) > 0
-            and getattr(backend.orb, "rv2", None) is not None
-            and len(backend.orb.rv2) > 0
-        ):
-            tmin2 = backend.orb.rv2[:, 0].min()
-            tmax2 = backend.orb.rv2[:, 0].max()
-            tmin = tmin2 if tmin is None else min(tmin, tmin2)
-            tmax = tmax2 if tmax is None else max(tmax, tmax2)
-        # Fallback: if something is odd, use old method
-        if (
-            tmin is None
-            or tmax is None
-            or not np.isfinite(tmin)
-            or not np.isfinite(tmax)
-            or tmax <= tmin
-        ):
-            t = np.linspace(0, backend.orb.el[0], 600) + backend.orb.el[1]
-        else:
-            pad = 0.03 * (tmax - tmin)
-            t = np.linspace(tmin - pad, tmax + pad, 800)
-        rv = backend.eph(backend.orb.el, t, rv=True)
-        fig2 = go.Figure()
-        if (
-            int(backend.orb.obj.get("nrv1", 0)) > 0
-            and getattr(backend.orb, "rv1", None) is not None
-            and len(backend.orb.rv1) > 0
-        ):
-            rv1_corr = backend.orb.rv1[:, 1] - backend.rv_offset_for_points(
-                backend.orb.rv1_source, len(backend.orb.rv1)
-            )
-            fig2.add_trace(
-                go.Scatter(
-                    x=backend.orb.rv1[:, 0],
-                    y=rv1_corr,
-                    mode="markers",
-                    name="Primary RV",
-                    error_y=dict(
-                        type="data", array=backend.orb.rv1[:, 2], visible=True
-                    ),
-                    marker=dict(size=8, symbol="circle"),
-                )
-            )
-            fig2.add_trace(
-                go.Scatter(x=t, y=rv[:, 0], mode="lines", name="Primary Fit")
-            )
-            if (
-                int(backend.orb.obj.get("nrv2", 0)) > 0
-                and getattr(backend.orb, "rv2", None) is not None
-                and len(backend.orb.rv2) > 0
-            ):
-                rv2_corr = backend.orb.rv2[:, 1] - backend.rv_offset_for_points(
-                    backend.orb.rv2_source, len(backend.orb.rv2)
-                )
-                fig2.add_trace(
-                    go.Scatter(
-                        x=backend.orb.rv2[:, 0],
-                        y=rv2_corr,
-                        mode="markers",
-                        name="Secondary RV",
-                        error_y=dict(
-                            type="data", array=backend.orb.rv2[:, 2], visible=True
-                        ),
-                        marker=dict(size=8, symbol="diamond"),
-                    )
-                )
-                fig2.add_trace(
-                    go.Scatter(
-                        x=t,
-                        y=rv[:, 1],
-                        mode="lines",
-                        name="Secondary Fit",
-                        line=dict(dash="dash"),
-                    )
-                )
-            fig2.update_layout(
-                title=f"RV vs Time: {name}",
-                xaxis_title="Time",
-                yaxis_title="Radial Velocity (km/s)",
-                height=520,
-                legend=dict(orientation="h"),
-            )
-            figs.append(
-                {
-                    "title": "RV vs Time",
-                    "fig_json": json.dumps(fig2, cls=PlotlyJSONEncoder),
-                }
-            )
-
-    # ---------- RV vs Phase ----------
-    if (
-        int(backend.orb.obj.get("nrv1", 0)) > 0
-        or int(backend.orb.obj.get("nrv2", 0)) > 0
-    ):
-        phases = np.linspace(0, 1, 200)
-        t_phase = phases * backend.orb.el[0] + backend.orb.el[1]
-        rv_phase = backend.eph(backend.orb.el, t_phase, rv=True)
-
-        fig3 = go.Figure()
-        if int(backend.orb.obj.get("nrv1", 0)) > 0:
-            phase1 = (
-                (backend.orb.rv1[:, 0] - backend.orb.el[1]) / backend.orb.el[0]
-            ) % 1
-            rv1_corr = backend.orb.rv1[:, 1] - backend.rv_offset_for_points(
-                backend.orb.rv1_source, len(backend.orb.rv1)
-            )
-            fig3.add_trace(
-                go.Scatter(
-                    x=phase1,
-                    y=rv1_corr,
-                    mode="markers",
-                    name="Primary RV",
-                    error_y=dict(
-                        type="data", array=backend.orb.rv1[:, 2], visible=True
-                    ),
-                    marker=dict(size=8, symbol="circle"),
-                )
-            )
-            fig3.add_trace(
-                go.Scatter(x=phases, y=rv_phase[:, 0], mode="lines", name="Primary Fit")
-            )
-
-        if int(backend.orb.obj.get("nrv2", 0)) > 0:
-            phase2 = (
-                (backend.orb.rv2[:, 0] - backend.orb.el[1]) / backend.orb.el[0]
-            ) % 1
-            rv2_corr = backend.orb.rv2[:, 1] - backend.rv_offset_for_points(
-                backend.orb.rv2_source, len(backend.orb.rv2)
-            )
-            fig3.add_trace(
-                go.Scatter(
-                    x=phase2,
-                    y=rv2_corr,
-                    mode="markers",
-                    name="Secondary RV",
-                    error_y=dict(
-                        type="data", array=backend.orb.rv2[:, 2], visible=True
-                    ),
-                    marker=dict(size=8, symbol="diamond"),
-                )
-            )
-            fig3.add_trace(
-                go.Scatter(
-                    x=phases,
-                    y=rv_phase[:, 1],
-                    mode="lines",
-                    name="Secondary Fit",
-                    line=dict(dash="dash"),
-                )
-            )
-
-        fig3.update_layout(
-            title=f"RV vs Phase: {name}",
-            xaxis_title="Phase",
-            yaxis_title="Radial Velocity (km/s)",
-            height=520,
-            legend=dict(orientation="h"),
-        )
-        figs.append(
-            {
-                "title": "RV vs Phase",
-                "fig_json": json.dumps(fig3, cls=PlotlyJSONEncoder),
-            }
-        )
-
-    # ---------- Residuals (Interactive), as two separate panels ----------
+    name = orb.obj.get("name", orb.obj.get("fname", "Orbit"))
+    if int(orb.obj.get("npos", 0)) > 0:
+        figs.append({"title": "Visual Orbit", "fig_json": _as_json(_orbit_plotly(name))})
+    if int(orb.obj.get("nrv1", 0)) > 0 or int(orb.obj.get("nrv2", 0)) > 0:
+        figs.append({"title": "RV vs Time", "fig_json": _as_json(_rv_time_plotly(name))})
+        figs.append({"title": "RV vs Phase", "fig_json": _as_json(_rv_phase_plotly(name))})
+        figs.append({"title": "RV residuals vs Phase",
+                     "fig_json": _as_json(_rv_residuals_plotly(name))})
     res_figs = residuals_plotly(name)
     if res_figs is not None:
         fig_rho, fig_theta = res_figs
-        figs.append(
-            {
-                "title": "Residuals: Δρ (separation)",
-                "fig_json": json.dumps(fig_rho, cls=PlotlyJSONEncoder),
-            }
-        )
-        figs.append(
-            {
-                "title": "Residuals: Δθ (position angle)",
-                "fig_json": json.dumps(fig_theta, cls=PlotlyJSONEncoder),
-            }
-        )
+        figs.append({"title": "Residuals: Δρ (separation)", "fig_json": _as_json(fig_rho)})
+        figs.append({"title": "Residuals: Δθ (position angle)", "fig_json": _as_json(fig_theta)})
     return figs
 
 
@@ -675,12 +603,38 @@ def _build_point_tables(full, point_filter, flipped_positions=None):
     return tables
 
 
+def _fit_derived_rows():
+    """Masses, orbital parallax and distance implied by the fit itself (both
+    velocity curves, with astrometry for the absolute values), as display
+    rows with errors to two significant figures."""
+    derived = backend.derived_quantities()
+    if derived is None:
+        return []
+    rows = []
+    for key, label in backend.DERIVED_LABELS.items():
+        if key in derived:
+            value, error = backend.round_to_error(derived[key]["value"], derived[key]["error"])
+            rows.append({"key": key, "label": label, "value": value, "error": error})
+    return rows
+
+
+def _form_fit_options(form):
+    """Optimiser and precession choices from the upload form."""
+    method = form.get("fit_method", backend.DEFAULT_FIT_METHOD)
+    if method not in backend.FIT_METHODS:
+        raise ValueError(f"Unknown fit method {method!r}.")
+    precess = False if form.get("precess") == "no" else None
+    return method, precess
+
+
 def run_fit_to_dir(
     run_dir: Path,
     uploaded_path: Path,
     fixel_map: dict[str, int],
     point_filter: dict | None = None,
     flipped_positions: list[int] | None = None,
+    fit_method: str | None = None,
+    precess: bool | None = None,
 ) -> dict:
     """
     readinp/readcsv_custom -> [restrict_points] -> apply fixel -> fitorb ->
@@ -690,16 +644,20 @@ def run_fit_to_dir(
     point_filter, if given, is a dict with any of "pos"/"rv1"/"rv2" mapped
     to a list of row indices (into the freshly-read file, before any
     filtering) to keep; omitted keys keep all rows of that type.
+
+    fit_method is 'bounded' (default) or 'lm'; precess=False leaves the
+    position angles as given, None follows the file (precess to J2000.0
+    unless it says 'Precess: no').
     """
     cwd = os.getcwd()
     os.chdir(run_dir)
     try:
         ext = uploaded_path.suffix.lower()
         if ext == ".inp":
-            backend.readinp(str(uploaded_path))
+            backend.readinp(str(uploaded_path), precess=precess)
         else:
             if hasattr(backend, "readcsv_custom"):
-                backend.readcsv_custom(str(uploaded_path))
+                backend.readcsv_custom(str(uploaded_path), precess=precess)
             else:
                 raise RuntimeError(
                     "CSV upload not supported: backend.readcsv_custom not found in backend.py"
@@ -730,8 +688,9 @@ def run_fit_to_dir(
                 int(backend.orb.fixel[i]) & int(fixel_map.get(nm, 1))
             )
 
-        backend.fitorb()
+        backend.fitorb(method=fit_method)
         backend.orbsave()
+        fit_derived = _fit_derived_rows()
 
         # Output file naming
         stem = Path(backend.orb.obj.get("fname", uploaded_path.name)).stem
@@ -804,8 +763,13 @@ def run_fit_to_dir(
                 "parallax": float(obj.get("parallax", 0.0) or 0.0),
                 "period_unit": obj.get("period_unit"),
                 "chi2": float(obj.get("chi2", 0.0) or 0.0),
+                "fit_method": obj.get("fit_method", ""),
+                "precessed": bool(obj.get("precessed", False)),
             }
         )
+        corrections = np.asarray(obj.get("precession_deg", []), dtype=float)
+        if stats["precessed"] and corrections.size:
+            stats["precession_range"] = [float(corrections.min()), float(corrections.max())]
         try:
             chi2n = obj.get("chi2n", [0, 0, 0, 0])
             rms = obj.get("rms", [0, 0, 0, 0])
@@ -849,6 +813,9 @@ def run_fit_to_dir(
                         "uploaded_filename": uploaded_path.name,
                         "point_filter": point_filter,
                         "flipped_positions": flipped_positions,
+                        "fit_method": fit_method,
+                        "precess": precess,
+                        "fit_derived": fit_derived,
                     }
                 )
             )
@@ -870,6 +837,7 @@ def run_fit_to_dir(
             "output_csv": output_csv if output_csv_path.exists() else None,
             "point_tables": point_tables,
             "flipped_positions": flipped_positions,
+            "fit_derived": fit_derived,
         }
 
     finally:
@@ -1013,7 +981,9 @@ def run():
             nm: (1 if request.form.get(f"fit_{nm}") == "on" else 0) for nm in elnames
         }
 
-        summary = run_fit_to_dir(run_dir, uploaded_path, fixel_map)
+        fit_method, precess = _form_fit_options(request.form)
+        summary = run_fit_to_dir(run_dir, uploaded_path, fixel_map,
+                                 fit_method=fit_method, precess=precess)
         return render_template(
             "result.html",
             glossary=ELEMENT_GLOSSARY,
@@ -1093,6 +1063,7 @@ def refit(run_id):
         summary = run_fit_to_dir(
             run_dir, uploaded_path, fixel_map, point_filter=point_filter,
             flipped_positions=sorted(flipped_positions),
+            fit_method=data.get("fit_method"), precess=data.get("precess"),
         )
     except Exception as e:
         tb = traceback.format_exc()
@@ -1200,6 +1171,7 @@ def recompute(run_id):
         plotly_figs=data.get("plotly_figs", []),
         output_csv=output_csv,
         point_tables=data.get("point_tables", {}),
+        fit_derived=data.get("fit_derived", []),
     )
 
 
@@ -1423,6 +1395,17 @@ def report(run_id):
                     ]
                 )
             story.append(_pdf_table(rows, col_widths=[6 * cm, 4.5 * cm, 4.5 * cm]))
+
+        fit_derived = data.get("fit_derived") or []
+        if fit_derived:
+            story.append(Paragraph("Masses and Orbital Parallax from the Fit", _PDF_H2))
+            story.append(Paragraph(
+                "From the velocity amplitudes and, for the absolute values, the astrometry. "
+                "Uncertainties are 1-sigma, from Monte-Carlo draws from the full covariance.",
+                _PDF_BODY))
+            rows = [["Quantity", "Value", "Error"]]
+            rows += [[r["label"], r["value"], r["error"]] for r in fit_derived]
+            story.append(_pdf_table(rows, col_widths=[8 * cm, 3.5 * cm, 3.5 * cm]))
 
         derived = data.get("derived", {})
         if derived:

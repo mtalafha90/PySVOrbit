@@ -26,6 +26,17 @@
         <span class="term"
           title="Total chi-squared: how well the fit matches the data relative to your quoted measurement errors">
           <b>Chi²:</b> {{ "%.4g"|format(stats.chi2) }}</span>
+        {% if stats.fit_method %} •
+        <span class="term" title="Bounded: trust-region-reflective fit with physical limits. LM: Levenberg–Marquardt, no limits.">
+          <b>Method:</b> {{ "bounded" if stats.fit_method == "bounded" else "Levenberg–Marquardt" }}</span>
+        {% endif %}
+        {% if stats.npos is defined and stats.npos > 0 %} •
+        <span class="term" title="Position angles are referred to the equinox J2000.0 by adding 0.00557° sin(RA) sec(Dec) (2000 − t)">
+          <b>Position angles:</b>
+          {% if stats.precessed %}precessed to J2000.0{% if stats.precession_range %}
+          ({{ "%.3f"|format(stats.precession_range[0]) }}° to {{ "%.3f"|format(stats.precession_range[1]) }}°){% endif %}
+          {% else %}as given{% endif %}</span>
+        {% endif %}
       </div>
       {% else %}
       <div class="subtitle"><b>Summary:</b> N/A</div>
@@ -133,8 +144,35 @@
       </tbody>
     </table>
   </div>
+  {% if fit_derived %}
+  <div class="card">
+    <h2>Masses and orbital parallax from the fit</h2>
+    <div class="subtitle">
+      The two velocity amplitudes fix the size of the orbit in kilometres, and the astrometry
+      fixes it in arcseconds, so together they measure the parallax without assuming one.
+      Errors are 1σ, from random draws from the full covariance of the fit.
+    </div>
+    <div class="spacer"></div>
+    <table>
+      <thead>
+        <tr><th>Quantity</th><th>Value</th><th>± 1σ</th></tr>
+      </thead>
+      <tbody>
+        {% for row in fit_derived %}
+        <tr>
+          <td>{{ row.label }}</td>
+          <td class="num">{{ row.value }}</td>
+          <td class="num">{{ row.error }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2>Derived quantities (Masses)</h2>
+    <div class="subtitle">From the parallax in your file (or a value you enter below) and Kepler's third law.</div>
     <div class="spacer"></div>
 
     {% if derived is defined %}

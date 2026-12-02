@@ -852,7 +852,28 @@ with st.container(border=True):
 
             if short_label:
                 st.caption(short_label)
+
+    option_columns = st.columns(2, gap="medium")
+    with option_columns[0]:
+        fit_method_label = st.radio(
+            "Fitting method",
+            ["Bounded (recommended)", "Levenberg–Marquardt (no limits; as in version 1.0)"],
+            help="Bounded keeps 0 ≤ e < 1, 0° ≤ i ≤ 180°, P, a > 0 and K1, K2 ≥ 0 "
+                 "throughout the fit.",
+            key="fit_method",
+        )
+    with option_columns[1]:
+        precess_label = st.radio(
+            "Position angles",
+            ["Precess to J2000.0 (unless the file says Precess: no)",
+             "Use them as given (already J2000.0)"],
+            help="Needs RA and Dec in the file.",
+            key="precess",
+        )
 st.divider()
+
+fit_method = "lm" if st.session_state.get("fit_method", "").startswith("Levenberg") else "bounded"
+precess = False if st.session_state.get("precess", "").startswith("Use them") else None
 
 
 if st.button("Run", type="primary"):
@@ -921,6 +942,8 @@ if st.button("Run", type="primary"):
                 uploaded_path=uploaded_path,
                 fixel_map=fixel_map,
                 point_filter=None,
+                fit_method=fit_method,
+                precess=precess,
             )
 
         st.success("Orbit fitting completed successfully.")
@@ -930,6 +953,7 @@ if st.button("Run", type="primary"):
         st.session_state["run_dir"] = str(run_dir)
         st.session_state["uploaded_path"] = str(uploaded_path)
         st.session_state["fixel_map"] = fixel_map
+        st.session_state["fit_options"] = {"fit_method": fit_method, "precess": precess}
         st.session_state.pop("pdf_bytes", None)
         for state_key in list(st.session_state):
             if state_key.startswith("point_"):
@@ -1135,6 +1159,21 @@ if "summary" in st.session_state:
         # Derived quantities
         # -------------------------------------------------
 
+        fit_derived = summary.get("fit_derived") or []
+        if fit_derived:
+            st.subheader("Masses and Orbital Parallax from the Fit")
+            st.caption(
+                "The two velocity amplitudes fix the size of the orbit in kilometres and the "
+                "astrometry fixes it in arcseconds, so together they measure the parallax. "
+                "Errors are 1σ, from random draws from the full covariance of the fit."
+            )
+            st.dataframe(
+                [{"Quantity": r["label"], "Value": r["value"], "± 1σ": r["error"]}
+                 for r in fit_derived],
+                width="stretch",
+                hide_index=True,
+            )
+
         if derived:
             st.subheader("Derived Quantities")
             derived_rows = [
@@ -1323,6 +1362,7 @@ if "summary" in st.session_state:
                             fixel_map=st.session_state["fixel_map"],
                             point_filter=point_filter,
                             flipped_positions=sorted(flipped_positions),
+                            **st.session_state.get("fit_options", {}),
                         )
                     st.session_state["summary"] = refit_summary
                     st.session_state["run_dir"] = str(run_dir)
