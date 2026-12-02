@@ -1193,7 +1193,7 @@ def fitorb(rms_only=False, method=None, ranges=None):
                     "allowed range; change the starting value or the range.")
             print("Optimiser: bounded trust-region-reflective (SciPy 'trf')")
             result = least_squares(residuals, par, method='trf',
-                                   bounds=(lower, upper), max_nfev=1000,
+                                   bounds=(lower, upper), x_scale=1.0, max_nfev=1000,
                                    ftol=1e-10, xtol=1e-10, verbose=0)
             at_limit = [orb.elname[selfit[k]] for k in np.where(result.active_mask != 0)[0]]
             if at_limit:
@@ -1201,7 +1201,9 @@ def fitorb(rms_only=False, method=None, ranges=None):
                       "range; the uncertainty quoted for it is only a local approximation.")
         else:
             print("Optimiser: Levenberg-Marquardt (SciPy 'lm'), no bounds")
-            result = least_squares(residuals, par, method='lm',
+            # MINPACK's own scaling of the variables, SciPy's default for 'lm'
+            # since version 1.16; stated so that older SciPy behaves the same.
+            result = least_squares(residuals, par, method='lm', x_scale='jac',
                                    max_nfev=1000, ftol=1e-10, xtol=1e-10, verbose=0)
         orb.obj['fit_method'] = method
         orb.obj['nfev'] = int(result.nfev)

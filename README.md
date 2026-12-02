@@ -204,7 +204,7 @@ records which choice was made.
   starting orbit it often stops against e = 0. In a test on GJ 765.2 with
   starting elements perturbed by 20%, the bounded fit found the solution
   in 45 of 50 trials, against 29 of 50 for Levenberg–Marquardt; at 40%, in
-  33 against 14. `scripts/perturbation_experiment.py` reproduces this test.
+  33 against 17. `scripts/perturbation_experiment.py` reproduces this test.
   If an element ends at a limit, the fit says so: its uncertainty is then
   only a local approximation.
 - **Orbital parallax**: in a combined fit, K1 + K2 fix the size of the
