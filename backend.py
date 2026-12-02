@@ -24,6 +24,9 @@ class OrbitData:
     def __init__(self):
         self.el = np.zeros(self.N_BASE)
         self.elerr = np.zeros(self.N_BASE)
+        # Full covariance of the last fit, len(el) x len(el); rows and
+        # columns of fixed elements are zero.  None until a fit succeeds.
+        self.cov = None
         self.fixel = np.ones(self.N_BASE, dtype=int)
         self.elname = ['P', 'T', 'e', 'a', 'W', 'w', 'i', 'K1', 'K2', 'V0']
         self.pos = None
@@ -56,9 +59,14 @@ orb = OrbitData()
 
 # Physical constants (SI), used to derive spectroscopic mass estimates from
 # first principles rather than a hand-tuned coefficient.
-G_NEWTON = 6.674e-11    # m^3 kg^-1 s^-2
-M_SUN_KG = 1.989e30     # kg
+G_NEWTON = 6.674e-11    # m^3 kg^-1 s^-2 (kept for existing scripts)
+M_SUN_KG = 1.989e30     # kg (kept for existing scripts)
 SEC_PER_YEAR = 365.25 * 86400.0
+# IAU 2015 nominal solar mass parameter G*M_sun (m^3 s^-2). It is known far
+# more precisely than G or M_sun separately, and using it keeps masses from
+# the velocity amplitudes consistent with Kepler's third law in solar units.
+GM_SUN = 1.3271244e20
+AU_M = 1.495978707e11   # astronomical unit (m)
 
 
 def _period_in_years(P, T=None, unit=None):
@@ -391,6 +399,7 @@ def readcsv_custom(fname, precess=None):
     orb.el = np.zeros(OrbitData.N_BASE)
     orb.fixel = np.ones(OrbitData.N_BASE, dtype=int)
     orb.elerr = np.zeros(OrbitData.N_BASE)
+    orb.cov = None
     orb.obj = {'name': '', 'radeg': 0.0, 'dedeg': 0.0, 'npos': 0, 'nrv1': 0, 'nrv2': 0, 'rms': np.zeros(4), 'chi2n': np.zeros(4), 'chi2': 0.0, 'fname': fname, 'parallax': 0.0,
                'ra_given': False, 'dec_given': False, 'precess_keyword': True}
     nmax = 1000
@@ -502,6 +511,7 @@ def readinp(fname, precess=None):
     orb.fixel = np.ones(OrbitData.N_BASE, dtype=int)
     orb.elname = ['P', 'T', 'e', 'a', 'W', 'w', 'i', 'K1', 'K2', 'V0']
     orb.elerr = np.zeros(OrbitData.N_BASE)
+    orb.cov = None
     orb.rv1_source = []
     orb.rv2_source = []
     orb.pos_source = []
@@ -989,6 +999,7 @@ def fitorb(rms_only=False):
         err[2*npos+nrv1:] = orb.rv2[:, 2]
 
     selfit = np.where(orb.fixel > 0)[0]
+    orb.cov = None
     if n == 0:
         raise ValueError("No observations were found in this file.")
     if np.any(~np.isfinite(err)) or np.any(err <= 0):
@@ -1101,6 +1112,12 @@ def fitorb(rms_only=False):
                 cov = np.linalg.inv(JTJ)
                 errors = np.sqrt(np.diag(cov))
                 orb.elerr[selfit] = errors
+                # Keep the whole matrix, not only its diagonal: derived
+                # quantities such as the masses and the orbital parallax
+                # depend on correlated elements.
+                full = np.zeros((len(orb.el), len(orb.el)))
+                full[np.ix_(selfit, selfit)] = cov
+                orb.cov = full
                 print("Covariance matrix computed successfully (not rescaled by reduced chi-square)")
             except np.linalg.LinAlgError as e:
                 print(f"Error computing covariance: {e}")
@@ -1147,9 +1164,14 @@ def fitorb(rms_only=False):
     
     # ─── now the fitted values and errors ───
 
-    print("\nFitted Parameters and Errors:")
-    for i, idx in enumerate(selfit):
-        print(f"{orb.elname[idx]:<5}: {orb.el[idx]:>10.4f} ± {orb.elerr[idx]:.4f}")
+    print("\nFitted Parameters and Errors (error to 2 significant figures):")
+    for idx in selfit:
+        value, error = round_to_error(orb.el[idx], orb.elerr[idx])
+        print(f"{orb.elname[idx]:<5}: {value:>12s} ± {error}")
+    if not rms_only:
+        print()
+        for line in format_derived_quantities(derived_quantities()):
+            print(line)
 
     orb.obj['rms'] = wrms
     orb.obj['chi2n'] = normchi2
@@ -1182,10 +1204,9 @@ def calculate_spectroscopic_masses(P, e, i, K1, K2, T=None, period_unit=None):
     sin3_i = sin_i**3
     K_sum_ms = (K1 + K2) * 1000.0  # km/s -> m/s
 
-    # M(1+2) * sin^3(i), derived directly from Newton's law of gravitation
-    # + Kepler's third law (SI units), then converted to solar masses.
-    M12_sin3i_kg = (K_sum_ms**3 * P_sec * (1 - e**2)**(3/2)) / (2 * np.pi * G_NEWTON)
-    M12_sin3i = M12_sin3i_kg / M_SUN_KG
+    # M(1+2) * sin^3(i) in solar masses, from Newton's law of gravitation
+    # and Kepler's third law: K^3 P (1-e^2)^{3/2} / (2 pi G M_sun).
+    M12_sin3i = (K_sum_ms**3 * P_sec * (1 - e**2)**(3/2)) / (2 * np.pi * GM_SUN)
 
     q = K1 / K2 if K2 != 0 else float('inf')
     if q != float('inf'):
@@ -1197,6 +1218,144 @@ def calculate_spectroscopic_masses(P, e, i, K1, K2, T=None, period_unit=None):
         M2 = 0.0
 
     return M12_sin3i, M1, M2
+
+
+DERIVED_LABELS = {
+    'M_sin3i': 'M(1+2) sin^3 i (Msun)',
+    'q': 'Mass ratio q = M2/M1 = K1/K2',
+    'M_total': 'Total mass M(1+2) (Msun)',
+    'M1': 'Primary mass M1 (Msun)',
+    'M2': 'Secondary mass M2 (Msun)',
+    'a_AU': 'Semimajor axis (AU)',
+    'parallax_orbital_mas': 'Orbital parallax (mas)',
+    'distance_pc': 'Distance (pc)',
+}
+
+
+def _derived_arrays(P, e, a, i, K1, K2, T, period_unit, astrometry=True):
+    """Masses, orbital parallax and distance for one or many element sets.
+
+    The velocity amplitudes give M(1+2) sin^3 i and the mass ratio.  With
+    astrometry, the inclination turns these into masses, and the amplitudes
+    also give the size of the relative orbit in physical units,
+    a = (K1+K2) P sqrt(1-e^2) / (2 pi sin i).  The orbital parallax is the
+    ratio of the angular semimajor axis to that size.
+
+    Fitting (a, K1, K2) and deriving the parallax in this way is a one-to-one
+    change of variables from fitting (a, parallax, mass ratio): both give
+    the same best-fitting orbit, and, with the full covariance, the same
+    parallax uncertainty.  The parallax is therefore a result of the fit,
+    not an extra assumption.
+    """
+    P_sec = _period_in_years(P, T=T, unit=period_unit) * SEC_PER_YEAR
+    k_sum = (K1 + K2) * 1000.0                      # m/s
+    root = np.sqrt(1 - e**2)
+    out = {'M_sin3i': k_sum**3 * P_sec * root**3 / (2 * np.pi * GM_SUN),
+           'q': K1 / K2}
+    if astrometry:
+        sin_i = np.abs(np.sin(np.radians(i)))
+        out['M_total'] = out['M_sin3i'] / sin_i**3
+        out['M1'] = out['M_total'] * K2 / (K1 + K2)
+        out['M2'] = out['M_total'] * K1 / (K1 + K2)
+        out['a_AU'] = k_sum * P_sec * root / (2 * np.pi * sin_i) / AU_M
+        out['parallax_orbital_mas'] = 1000.0 * a / out['a_AU']
+        out['distance_pc'] = out['a_AU'] / a
+    return out
+
+
+def derived_quantities(n_samples=200_000, seed=20260811):
+    """Masses, orbital parallax and distance implied by the current fit.
+
+    Needs both velocity curves (a double-lined binary); returns None
+    otherwise.  Without astrometry only M(1+2) sin^3 i and the mass ratio
+    are defined; with astrometry the inclination and the angular semimajor
+    axis also give the masses, the orbital parallax and the distance.
+
+    Each quantity maps to {'value', 'mean', 'error'}.  'value' is evaluated
+    at the best-fit elements.  'error' and 'mean' are the standard deviation
+    and mean of a Monte-Carlo sample drawn from the full covariance of the
+    fit, so that correlations between the elements are kept.  The seed is
+    fixed, so repeated runs give identical numbers.  Without a covariance
+    (no fit yet, or a singular normal matrix) 'mean' and 'error' are None.
+    """
+    P, T, e, a, _, _, i, K1, K2, _ = orb.el[:OrbitData.N_BASE]
+    if orb.obj.get('nrv1', 0) == 0 or orb.obj.get('nrv2', 0) == 0 or not (K1 > 0 and K2 > 0):
+        return None
+    if not (P > 0 and 0 <= e < 1):
+        return None
+    astrometry = (orb.obj.get('npos', 0) > 0 and a > 0
+                  and abs(np.sin(np.radians(i))) > 1e-6)
+    unit = orb.obj.get('period_unit')
+    best = _derived_arrays(P, e, a, i, K1, K2, T, unit, astrometry)
+    result = {k: {'value': float(v), 'mean': None, 'error': None}
+              for k, v in best.items()}
+
+    cov = getattr(orb, 'cov', None)
+    if cov is not None and n_samples and cov.shape == (len(orb.el), len(orb.el)):
+        free = np.where(np.diag(cov) > 0)[0]
+        draws = np.tile(orb.el, (n_samples, 1))
+        rng = np.random.default_rng(seed)
+        draws[:, free] = rng.multivariate_normal(orb.el[free], cov[np.ix_(free, free)],
+                                                 size=n_samples)
+        Ps, es, as_, is_, K1s, K2s = (draws[:, k] for k in (0, 2, 3, 6, 7, 8))
+        ok = (Ps > 0) & (es >= 0) & (es < 1) & (K1s > 0) & (K2s > 0)
+        if astrometry:
+            ok &= (as_ > 0) & (np.abs(np.sin(np.radians(is_))) > 1e-6)
+        if ok.sum() > 1:
+            sample = _derived_arrays(Ps[ok], es[ok], as_[ok], is_[ok],
+                                     K1s[ok], K2s[ok], T, unit, astrometry)
+            for k, values in sample.items():
+                result[k]['mean'] = float(np.mean(values))
+                result[k]['error'] = float(np.std(values, ddof=1))
+        result['monte_carlo'] = {'n_samples': int(n_samples),
+                                 'n_rejected': int((~ok).sum()), 'seed': seed}
+    return result
+
+
+def round_to_error(value, error, sig=2):
+    """Format a value and its error, the error to `sig` significant figures
+    and the value to the same decimal place.
+
+    >>> round_to_error(11.73021, 0.07312)
+    ('11.730', '0.073')
+    >>> round_to_error(35.62, 2.349)
+    ('35.6', '2.3')
+
+    Without a usable error the value is given to six significant figures
+    and the error string is empty.
+    """
+    if error is None or not np.isfinite(error) or error <= 0 or not np.isfinite(value):
+        return f"{value:.6g}", ""
+    error = float(f"{error:.{sig}g}")              # 0.0996 -> 0.1, not 0.0996
+    decimals = sig - 1 - int(np.floor(np.log10(error)))
+    if decimals >= 0:
+        return f"{value:.{decimals}f}", f"{error:.{decimals}f}"
+    return f"{round(value, decimals):.0f}", f"{round(error, decimals):.0f}"
+
+
+def format_derived_quantities(derived):
+    """The derived quantities as lines of text for the fit report."""
+    if derived is None:
+        return ["Masses and orbital parallax need both velocity curves (K1, K2 > 0)."]
+    mc = derived.get('monte_carlo')
+    if mc:
+        lines = [f"Derived quantities (best fit ± 1σ; the uncertainty and the mean "
+                 f"come from {mc['n_samples']} draws from the full covariance):"]
+    else:
+        lines = ["Derived quantities (best fit; no covariance, so no uncertainties):"]
+    for key, label in DERIVED_LABELS.items():
+        if key not in derived:
+            continue
+        d = derived[key]
+        value, error = round_to_error(d['value'], d['error'])
+        if error:
+            lines.append(f"  {label:<30s} {value:>10s} ± {error:<8s} (mean {d['mean']:.5g})")
+        else:
+            lines.append(f"  {label:<30s} {value:>10s}")
+    if 'parallax_orbital_mas' not in derived:
+        lines.append("  Masses, orbital parallax and distance also need astrometry "
+                     "(for a and i).")
+    return lines
 
 # Save results
 def orbsave():
@@ -1286,6 +1445,19 @@ def orbsave():
             rv2_df.to_csv(f, index=False)
         f.write("\n# Statistics\n")
         stats_df.to_csv(f, index=False)
+        derived = derived_quantities()
+        if derived is not None:
+            f.write("\n# Derived Quantities\n")
+            mc = derived.get('monte_carlo')
+            if mc:
+                f.write(f"# Value at the best fit; Error and MC_Mean from {mc['n_samples']} "
+                        f"draws from the full covariance (seed {mc['seed']})\n")
+            pd.DataFrame([{'Quantity': key, 'Description': label,
+                           'Value': derived[key]['value'],
+                           'Error': derived[key]['error'],
+                           'MC_Mean': derived[key]['mean']}
+                          for key, label in DERIVED_LABELS.items() if key in derived]
+                         ).to_csv(f, index=False)
 
     print(f"Results saved to {outfile}")
     #files.download(outfile)
