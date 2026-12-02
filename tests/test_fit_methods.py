@@ -109,3 +109,24 @@ def test_unknown_method_is_refused():
     backend.readinp(GL765)
     with pytest.raises(ValueError, match="Unknown fit method"):
         backend.fitorb(method="nelder-mead")
+
+
+# ---------------------------------------------------------------- data balance
+def test_fit_notes_when_astrometry_and_velocities_disagree_with_their_errors(capsys):
+    backend.readinp(GL765)
+    backend.orb.rv1[:, 2] /= 3.0           # velocity errors three times too small
+    backend.orb.rv2[:, 2] /= 3.0
+    backend.fitorb()
+    out = capsys.readouterr().out
+    assert "fits its quoted errors much better" in out
+
+
+def test_no_note_when_the_errors_are_on_a_common_scale(capsys):
+    backend.readinp(GL765)
+    backend.fitorb()
+    assert "fits its quoted errors much better" not in capsys.readouterr().out
+
+
+def test_balance_note_needs_both_kinds_of_data():
+    assert backend.data_balance_note([1.0, 1.0, 0.0, 0.0], [10, 10, 0, 0]) is None
+    assert backend.data_balance_note([1.0, 1.0, 50.0, 50.0], [10, 10, 10, 10]) is not None

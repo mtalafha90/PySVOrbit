@@ -1287,6 +1287,9 @@ def fitorb(rms_only=False, method=None, ranges=None):
     print("CHI2/N:", [f"{val:.4f}" for val in normchi2])
     formatted = ", ".join(f"{val:.4f}" for val in wrms)
     print(f"RMS (Theta, rho, RV1, RV2): {formatted}")
+    note = data_balance_note(sd, ndat)
+    if note and not rms_only:
+        print(note)
     # HM:─── print the *initial* seven elements from the input file ───
     print("\nInitial Parameters (from input file):")
     for i in range(7):
@@ -1324,6 +1327,37 @@ def fitorb(rms_only=False, method=None, ranges=None):
         orbplot()
 
     return yy, y1
+
+# The ratio of chi2/N between astrometry and velocities above which the fit
+# notes that their quoted errors may not be on a common scale.
+BALANCE_RATIO = 4.0
+
+
+def data_balance_note(chi2_parts, counts):
+    """A note for the fit log when the astrometry and the velocities fit
+    their own quoted errors very differently.
+
+    chi2_parts and counts are the chi-squared contributions and the numbers
+    of residuals for theta, rho, RV1 and RV2.  Each measurement is weighted
+    by its quoted error alone, so plentiful data of one kind outweigh sparse
+    data of the other in proportion to their number and precision.  That is
+    correct only if both kinds of error are realistic; a large difference in
+    chi2/N between them shows that at least one is not.  Returns None when
+    the two agree within a factor BALANCE_RATIO, or only one kind is present.
+    """
+    n_ast, n_rv = counts[0] + counts[1], counts[2] + counts[3]
+    if not (n_ast and n_rv):
+        return None
+    ast = (chi2_parts[0] + chi2_parts[1]) / n_ast
+    rv = (chi2_parts[2] + chi2_parts[3]) / n_rv
+    if min(ast, rv) > 0 and max(ast, rv) / min(ast, rv) <= BALANCE_RATIO:
+        return None
+    return (f"Note: chi2/N is {ast:.2f} for the astrometry ({n_ast} residuals) and {rv:.2f} for "
+            f"the velocities ({n_rv}). One kind of data fits its quoted errors much better than "
+            "the other, so their relative weights in this fit may be wrong. Check the errors; "
+            "if they cannot be improved, scale the errors of one kind until its chi2/N is close "
+            "to 1, and fit again.")
+
 
 # Calculate total mass
 def calculate_total_mass(P, a, parallax, T=None, period_unit=None):
@@ -1446,7 +1480,10 @@ def derived_quantities(n_samples=200_000, seed=20260811):
             return result
         draws = np.tile(orb.el, (n_samples, 1))
         rng = np.random.default_rng(seed)
-        draws[:, free] = rng.multivariate_normal(orb.el[free], sub, size=n_samples)
+        # The check above replaces NumPy's own, which is stricter about
+        # round-off than about genuine indefiniteness; the draws are the same.
+        draws[:, free] = rng.multivariate_normal(orb.el[free], sub, size=n_samples,
+                                                 check_valid='ignore')
         Ps, es, as_, is_, K1s, K2s = (draws[:, k] for k in (0, 2, 3, 6, 7, 8))
         ok = (Ps > 0) & (es >= 0) & (es < 1) & (K1s > 0) & (K2s > 0)
         if astrometry:

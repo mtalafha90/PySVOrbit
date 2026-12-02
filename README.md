@@ -215,6 +215,16 @@ records which choice was made.
   random draws from the full covariance matrix of the fit (seeded, so
   they repeat exactly). They are printed after the fit, written to the
   output file and shown in the web interfaces.
+- **Plentiful data of one kind, sparse data of the other**: every
+  measurement is weighted by its own quoted error, so, for example, many
+  velocities and a few astrometric points each constrain the elements they
+  are sensitive to, in proportion to their number and precision. This is
+  right only if both kinds of error are realistic. The fit reports χ²/N for
+  each kind of data and prints a note when the astrometry and the velocities
+  differ by more than a factor of 4; scale the errors of one kind until its
+  χ²/N is close to 1, then fit again. Elements that only the sparse data
+  constrain (for example a, Ω and i with poor astrometry) keep
+  correspondingly large uncertainties.
 - **Plots**: the orbit is drawn with north up and east to the left, with
   the lines of nodes and apsides, an arrow for the direction of motion,
   and marker sizes that grow with the precision of each measurement.
