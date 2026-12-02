@@ -47,7 +47,9 @@ class OrbitData:
         self.rv_offset_index = {}
         self.obj = {'name': '', 'radeg': 0.0, 'dedeg': 0.0, 'npos': 0, 'nrv1': 0, 'nrv2': 0,
                     'rms': np.zeros(4), 'chi2n': np.zeros(4), 'chi2': 0.0, 'fname': '',
-                    'parallax': 0.0}
+                    'parallax': 0.0, 'ra_given': False, 'dec_given': False,
+                    'precess_keyword': True, 'precessed': False,
+                    'precession_deg': np.zeros(0)}
         self.graph = {'mode': 0}
 
 orb = OrbitData()
@@ -218,6 +220,98 @@ def correct(data, t0):
                 mjd = t - 2400000.5 if t > 2_000_000 else t
                 time[j] = 1900 + (mjd - 15019.81352) / 365.242198781
 
+
+# Precession of position angles
+# General precession in declination, 20.04 arcsec per year, in degrees.
+PRECESSION_PA_RATE = 0.00557
+
+
+def _epochs_in_years(t):
+    """Express epochs given as decimal years, MJD or full JD in decimal years."""
+    t = np.asarray(t, dtype=float)
+    years = t.copy()
+    jd = t > 2_000_000
+    mjd = (t > 3000) & ~jd
+    years[jd] = 2000.0 + (t[jd] - 2451545.0) / 365.25
+    years[mjd] = 2000.0 + (t[mjd] + 2400000.5 - 2451545.0) / 365.25
+    return years
+
+
+def precession_correction(epochs, ra_deg, dec_deg, equinox=2000.0):
+    """Change in position angle (deg) that refers measurements made at
+    `epochs` to the given equinox.
+
+    A position angle is measured from the north direction of the equinox of
+    the date, and precession slowly rotates that direction.  To first order
+    the rotation is 0.00557 deg/yr * sin(RA) * sec(Dec) (Heintz 1978, Double
+    Stars), so theta(equinox) = theta(t) + correction.  Separations are not
+    affected.
+    """
+    dec = np.radians(dec_deg)
+    if np.cos(dec) < 1e-6:
+        raise ValueError("Position angles cannot be precessed at the celestial pole.")
+    rate = PRECESSION_PA_RATE * np.sin(np.radians(ra_deg)) / np.cos(dec)
+    return rate * (equinox - _epochs_in_years(epochs))
+
+
+def _parse_switch(text, name):
+    value = str(text).strip().lower()
+    if value in ('yes', 'y', 'true', 'on', '1'):
+        return True
+    if value in ('no', 'n', 'false', 'off', '0'):
+        return False
+    raise ValueError(f"{name} must be yes or no, not {text!r}")
+
+
+def _ra_to_degrees(text):
+    """Right ascension in degrees from a value given in hours.
+
+    A decimal value of 24 or more cannot be hours, so it is read as degrees
+    with a warning rather than silently multiplied by 15.
+    """
+    hours = getcoord(text)
+    if 0 <= hours < 24:
+        return 15 * hours
+    if 24 <= hours < 360:
+        print(f"Warning: RA {text.strip()!r} is not a time in hours (0-24 h); read as degrees.")
+        return hours
+    raise ValueError(f"RA {text.strip()!r} is outside 0-24 h")
+
+
+def _dec_to_degrees(text):
+    dec = getcoord(text)
+    if not -90 <= dec <= 90:
+        raise ValueError(f"Dec {text.strip()!r} is outside -90 to +90 deg")
+    return dec
+
+
+def _apply_precession(precess=None):
+    """Refer the position angles just read to the equinox J2000.0.
+
+    Called once by each reader, which starts again from the file every
+    time, so a correction can never be applied twice.  `precess=None`
+    follows the file's 'Precess' keyword, which defaults to yes.
+    """
+    orb.obj['precessed'] = False
+    orb.obj['precession_deg'] = np.zeros(0)
+    if orb.obj['npos'] == 0:
+        return
+    if precess is None:
+        precess = orb.obj.get('precess_keyword', True)
+    if not precess:
+        print("Position angles used as given (precession switched off).")
+        return
+    if not (orb.obj.get('ra_given') and orb.obj.get('dec_given')):
+        print("Warning: no RA/Dec in the input, so position angles were not precessed to J2000.0.")
+        return
+    dth = precession_correction(orb.pos[:, 0], orb.obj['radeg'], orb.obj['dedeg'])
+    orb.pos[:, 1] = (orb.pos[:, 1] + dth) % 360
+    orb.obj['precessed'] = True
+    orb.obj['precession_deg'] = dth
+    print(f"Position angles precessed to J2000.0: corrections {dth.min():+.3f} to {dth.max():+.3f} deg.")
+    if abs(orb.obj['dedeg']) > 85:
+        print("Warning: within 5 deg of the celestial pole the first-order precession formula is approximate.")
+
 def _rebuild_rv_offsets():
     """(Re)build the per-instrument RV zero-point offset parameters
     (dV0_<source>) from the current orb.rv1_source/rv2_source. Truncates
@@ -285,7 +379,9 @@ def restrict_points(pos_keep=None, rv1_keep=None, rv2_keep=None):
 
 
 # Read input file
-def readcsv_custom(fname):
+def readcsv_custom(fname, precess=None):
+    """Read a CSV orbit file.  Position angles are precessed to J2000.0
+    unless `precess` is False or the file says 'Precess, no'."""
     global orb
     orb.rv1_source = []
     orb.rv2_source = []
@@ -295,7 +391,8 @@ def readcsv_custom(fname):
     orb.el = np.zeros(OrbitData.N_BASE)
     orb.fixel = np.ones(OrbitData.N_BASE, dtype=int)
     orb.elerr = np.zeros(OrbitData.N_BASE)
-    orb.obj = {'name': '', 'radeg': 0.0, 'dedeg': 0.0, 'npos': 0, 'nrv1': 0, 'nrv2': 0, 'rms': np.zeros(4), 'chi2n': np.zeros(4), 'chi2': 0.0, 'fname': fname, 'parallax': 0.0}
+    orb.obj = {'name': '', 'radeg': 0.0, 'dedeg': 0.0, 'npos': 0, 'nrv1': 0, 'nrv2': 0, 'rms': np.zeros(4), 'chi2n': np.zeros(4), 'chi2': 0.0, 'fname': fname, 'parallax': 0.0,
+               'ra_given': False, 'dec_given': False, 'precess_keyword': True}
     nmax = 1000
     orb.pos = np.zeros((nmax, 6))
     orb.rv1 = np.zeros((nmax, 3))
@@ -334,9 +431,13 @@ def readcsv_custom(fname):
             if key == 'OBJECT':
                 orb.obj['name'] = val
             elif key == 'RA':
-                orb.obj['radeg'] = 15 * getcoord(val)
+                orb.obj['radeg'] = _ra_to_degrees(val)
+                orb.obj['ra_given'] = True
             elif key in ('DEC', 'DECLINATION'):
-                orb.obj['dedeg'] = getcoord(val)
+                orb.obj['dedeg'] = _dec_to_degrees(val)
+                orb.obj['dec_given'] = True
+            elif key == 'PRECESS':
+                orb.obj['precess_keyword'] = _parse_switch(val, 'Precess')
             elif key in ('PARALLAX', 'PLX'):
                 orb.obj['parallax'] = float(val)
             elif parts[0] in orb.elname:
@@ -381,6 +482,7 @@ def readcsv_custom(fname):
         correct(orb.rv2, orb.el[1])
     if kpos > 0:
         correct(orb.pos, orb.el[1])
+    _apply_precession(precess)
 
     _rebuild_rv_offsets()
     _fix_unobserved_velocity_parameters()
@@ -389,8 +491,12 @@ def readcsv_custom(fname):
     # HM: ─── save the *initial* elements for later overlay & printing ───
     orb.initial_el = orb.el.copy()
 
-def readinp(fname):
-    """Read a .inp orbit while retaining fixed flags and observation sources."""
+def readinp(fname, precess=None):
+    """Read a .inp orbit while retaining fixed flags and observation sources.
+
+    Position angles are precessed to J2000.0 unless `precess` is False or
+    the file says 'Precess: no' (for angles already referred to J2000.0).
+    """
     global orb
     orb.el = np.zeros(OrbitData.N_BASE)
     orb.fixel = np.ones(OrbitData.N_BASE, dtype=int)
@@ -403,7 +509,8 @@ def readinp(fname):
     orb.obj = {'name': '', 'radeg': 0.0, 'dedeg': 0.0,
                'npos': 0, 'nrv1': 0, 'nrv2': 0,
                'rms': np.zeros(4), 'chi2n': np.zeros(4), 'chi2': 0.0,
-               'fname': fname, 'parallax': 0.0, 'period_unit': None}
+               'fname': fname, 'parallax': 0.0, 'period_unit': None,
+               'ra_given': False, 'dec_given': False, 'precess_keyword': True}
     orb.graph = {'mode': 0}
     if not os.path.exists(fname):
         raise FileNotFoundError(f"File {fname} not found")
@@ -433,9 +540,13 @@ def readinp(fname):
             if key == 'OBJECT':
                 orb.obj['name'] = ' '.join(parts[1:])
             elif key == 'RA':
-                orb.obj['radeg'] = 15 * getcoord(' '.join(parts[1:]))
+                orb.obj['radeg'] = _ra_to_degrees(' '.join(parts[1:]))
+                orb.obj['ra_given'] = True
             elif key in ('DEC', 'DECLINATION'):
-                orb.obj['dedeg'] = getcoord(' '.join(parts[1:]))
+                orb.obj['dedeg'] = _dec_to_degrees(' '.join(parts[1:]))
+                orb.obj['dec_given'] = True
+            elif key == 'PRECESS':
+                orb.obj['precess_keyword'] = _parse_switch(parts[1], 'Precess')
             elif key in ('PARALLAX', 'PLX'):
                 orb.obj['parallax'] = float(parts[1])
             elif key in ('PERIODUNIT', 'PUNIT'):
@@ -474,6 +585,7 @@ def readinp(fname):
     for arr in (orb.pos, orb.rv1, orb.rv2):
         if len(arr):
             correct(arr, orb.el[1])
+    _apply_precession(precess)
     _rebuild_rv_offsets()
     _fix_unobserved_velocity_parameters()
     orb.graph['mode'] = 1 if (krv1 or krv2) else 0
@@ -1158,6 +1270,9 @@ def orbsave():
         f.write(f"# RA: {orb.obj['radeg']/15:.6f}\n")
         f.write(f"# Dec: {orb.obj['dedeg']:.6f}\n")
         f.write(f"# Parallax (mas): {orb.obj['parallax']:.6f}\n")
+        f.write("# Position angles: "
+                + ("precessed to equinox J2000.0\n" if orb.obj.get('precessed')
+                   else "as given in the input (not precessed)\n"))
         f.write("\n# Orbital Elements\n")
         elements_df.to_csv(f, index=False)
         if not pos_df.empty:

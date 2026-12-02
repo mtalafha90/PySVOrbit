@@ -6,6 +6,9 @@ C or nudge a starting value and re-run to see how the fit responds.
 Object: Teaching Binary 1
 RA: 12.0000
 Dec: 45.0000
+C The positions below were generated directly in the J2000.0 frame,
+C so they must not be precessed again.
+Precess: no
 Parallax: 28.00
 P     8.500
 T     2018.250
