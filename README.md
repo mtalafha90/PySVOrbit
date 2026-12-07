@@ -290,7 +290,7 @@ leads to the latest release, and its page lists the DOI of every version.
 > Talafha, M. H. (2026).
 > *PySVOrbit: A Python Package for Combined Spectroscopic and Visual Orbit
 > Fitting for Binary Stars* (version 1.1.0). Zenodo.
-> <https://doi.org/10.5281/zenodo.21830265>
+> <https://doi.org/10.5281/zenodo.24925414>
 
 ```bibtex
 @software{talafha_pysvorbit_software_2026,
@@ -300,8 +300,8 @@ leads to the latest release, and its page lists the DOI of every version.
   version   = {1.1.0},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.21830265},
-  url       = {https://doi.org/10.5281/zenodo.21830265}
+  doi       = {10.5281/zenodo.24925414},
+  url       = {https://doi.org/10.5281/zenodo.24925414}
 }
 
 @article{alwardat_pysvorbit_paper_2026,
