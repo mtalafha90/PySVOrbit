@@ -532,6 +532,7 @@ def readinp(fname, precess=None):
     orb.rv1 = np.zeros((nmax, 3))
     orb.rv2 = np.zeros((nmax, 3))
     kpos = krv1 = krv2 = 0
+    misplaced = []   # rows with a data flag in the wrong column
 
     for lineno, raw_line in enumerate(lines, 1):
         line = raw_line.strip()
@@ -580,8 +581,17 @@ def readinp(fname, precess=None):
                 orb.rv2[krv2, :3] = [float(p) for p in parts[:3]]
                 orb.rv2_source.append(parts[4] if len(parts) > 4 else 'unspecified')
                 krv2 += 1
+            elif {'I1', 'Va', 'Vb'} & set(parts):
+                misplaced.append(lineno)
         except (ValueError, IndexError) as exc:
             raise ValueError(f"{os.path.basename(fname)} line {lineno}: {exc}") from exc
+
+    if kpos + krv1 + krv2 == 0 and misplaced:
+        raise ValueError(
+            f"{os.path.basename(fname)}: no observations could be read. Line {misplaced[0]} "
+            "has a data flag (I1, Va or Vb) in the wrong place: a position row reads "
+            "'epoch theta rho error I1' and a velocity row 'epoch RV error Va' "
+            "(primary) or 'Vb' (secondary), with the flag as the fifth or fourth item.")
 
     orb.pos = orb.pos[:kpos, :]
     orb.rv1 = orb.rv1[:krv1, :]
