@@ -7,9 +7,9 @@ authors:
     given-names: Mohammed H.
     affiliation: "Research Institute of Sciences and Engineering, University of Sharjah"
     email: mtalafha901@gmail.com
-version: "1.0.1"
-doi: 10.5281/zenodo.21833307
-date-released: "2026-08-06"
+version: "1.1.0"
+doi: 10.5281/zenodo.21830265
+date-released: "2026-12-07"
 license: MIT
 repository-code: "https://github.com/mtalafha90/PySVOrbit"
 url: "https://pysvorbit.onrender.com/"

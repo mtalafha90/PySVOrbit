@@ -3,7 +3,7 @@
 **A Python package for combined spectroscopic and visual orbit fitting for
 binary stars.**
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21833307.svg)](https://doi.org/10.5281/zenodo.21833307)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21830265.svg)](https://doi.org/10.5281/zenodo.21830265)
 [![Tests](https://github.com/mtalafha90/PySVOrbit/actions/workflows/tests.yml/badge.svg)](https://github.com/mtalafha90/PySVOrbit/actions/workflows/tests.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -283,23 +283,25 @@ If you use PySVOrbit in work that leads to a publication, please cite
 
 The archived release is the citation that pins the exact version of the
 code you ran; the repository continues to develop, so it should not be
-cited in its place.
+cited in its place. Each release has its own DOI on Zenodo. The DOI
+[10.5281/zenodo.21830265](https://doi.org/10.5281/zenodo.21830265) always
+leads to the latest release, and its page lists the DOI of every version.
 
 > Talafha, M. H. (2026).
 > *PySVOrbit: A Python Package for Combined Spectroscopic and Visual Orbit
-> Fitting for Binary Stars* (version 1.0.1). Zenodo.
-> <https://doi.org/10.5281/zenodo.21833307>
+> Fitting for Binary Stars* (version 1.1.0). Zenodo.
+> <https://doi.org/10.5281/zenodo.21830265>
 
 ```bibtex
 @software{talafha_pysvorbit_software_2026,
   author    = {Talafha, Mohammed H.},
   title     = {{PySVOrbit}: A Python Package for Combined Spectroscopic
                and Visual Orbit Fitting for Binary Stars},
-  version   = {1.0.1},
+  version   = {1.1.0},
   year      = {2026},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.21833307},
-  url       = {https://doi.org/10.5281/zenodo.21833307}
+  doi       = {10.5281/zenodo.21830265},
+  url       = {https://doi.org/10.5281/zenodo.21830265}
 }
 
 @article{alwardat_pysvorbit_paper_2026,

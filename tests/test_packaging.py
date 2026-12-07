@@ -10,4 +10,4 @@ def test_public_import_facade_uses_backend_engine():
 
 
 def test_public_version_matches_distribution_release():
-    assert pysvorbit.__version__ == "1.0.1"
+    assert pysvorbit.__version__ == "1.1.0"
