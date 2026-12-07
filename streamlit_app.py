@@ -1,1424 +1,831 @@
-import streamlit as st
-from pathlib import Path
-import tempfile
-import shutil
-import json
-import io
+"""PySVOrbit in Streamlit.
 
+The same fit, results and PDF report as the Flask web app (app.py). The data
+and the fit settings are in the sidebar; the results are in three tabs:
+an overview, the plots and the data points (where points can be left out or
+flipped by 180 degrees before fitting again)."""
+import html
+import json
+import shutil
+import tempfile
+import traceback
+from pathlib import Path
+
+import pandas as pd
 import plotly.graph_objects as go
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import cm
-from reportlab.lib.utils import ImageReader
-from reportlab.platypus import (
-    SimpleDocTemplate,
-    Paragraph,
-    Spacer,
-    Image as RLImage,
-    PageBreak,
-)
+import streamlit as st
+from werkzeug.utils import secure_filename
 
 from app import (
-    run_fit_to_dir,
-    backend,
-    compute_derived,
     DERIVED_QUANTITY_LABELS,
+    ELEMENT_FULL_NAMES,
     ELEMENT_GLOSSARY,
-    _pdf_table,
-    _plotly_json_to_png,
-    _PDF_TITLE,
-    _PDF_META,
-    _PDF_H2,
-    _PDF_H3,
-    _PDF_CAPTION,
-    _PDF_WARN,
     ELEMENT_SHORT_LABELS,
+    SAMPLE_FILES,
+    SAMPLE_LABELS,
+    backend,
+    build_report_pdf,
+    compute_derived,
+    run_fit_to_dir,
+    themed_figure,
+    value_error,
 )
-
-
-def build_streamlit_pdf(summary, run_dir):
-    """Build a PDF from the current Streamlit summary without refitting."""
-    pdf_buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
-        pdf_buffer,
-        pagesize=A4,
-        topMargin=1.8 * cm,
-        bottomMargin=1.8 * cm,
-        leftMargin=2 * cm,
-        rightMargin=2 * cm,
-    )
-    story = []
-
-    stats = summary.get("stats", {})
-    elements = summary.get("elements", [])
-    derived = summary.get("derived", {})
-
-    story.append(Paragraph("Binary-Star Orbit Fitting Report", _PDF_TITLE))
-    story.append(Paragraph(f"Run ID: {summary.get('run_id', 'Unknown')}", _PDF_META))
-    story.append(Paragraph(f"Object: {stats.get('name') or 'Unknown'}", _PDF_META))
-    story.append(Spacer(1, 0.5 * cm))
-
-    story.append(Paragraph("Results Summary", _PDF_H2))
-    story.append(
-        _pdf_table(
-            [
-                ["Quantity", "Value"],
-                ["Positions", str(stats.get("npos", 0))],
-                ["RV1", str(stats.get("nrv1", 0))],
-                ["RV2", str(stats.get("nrv2", 0))],
-                ["Parallax (mas)", str(stats.get("parallax", 0.0))],
-                ["Chi²", f"{stats.get('chi2', 0.0):.4g}"],
-            ],
-            col_widths=[8 * cm, 7 * cm],
-        )
-    )
-
-    if elements:
-        story.append(Paragraph("Orbital Elements", _PDF_H2))
-        element_rows = [["Parameter", "Value", "Unit", "Error", "Fit?"]]
-        for row in elements:
-            element_rows.append(
-                [
-                    row["name"],
-                    f'{row["value"]:.10g}',
-                    row.get("unit", ""),
-                    f'{row.get("err", 0.0):.3g}' if row.get("fit") == 1 else "-",
-                    "Yes" if row.get("fit") == 1 else "No",
-                ]
-            )
-        story.append(
-            _pdf_table(
-                element_rows,
-                col_widths=[3 * cm, 4.3 * cm, 2 * cm, 3.2 * cm, 2 * cm],
-            )
-        )
-        story.append(Paragraph("What these mean", _PDF_H3))
-        glossary_rows = [["Symbol", "Meaning"]]
-        for row in elements:
-            if row["name"] in ELEMENT_GLOSSARY:
-                glossary_rows.append([row["name"], ELEMENT_GLOSSARY[row["name"]]])
-        story.append(_pdf_table(glossary_rows, col_widths=[2 * cm, 13 * cm]))
-
-    story.append(Paragraph("Fit Quality", _PDF_H2))
-    statistics_rows = [["Data type", "Reduced Chi²", "RMS residual"]]
-    if stats.get("npos", 0) > 0:
-        statistics_rows.extend(
-            [
-                [
-                    "Position angle (theta)",
-                    f'{stats.get("chi2n_theta", 0.0):.3g}',
-                    f'{stats.get("rms_theta", 0.0):.4g} deg',
-                ],
-                [
-                    "Separation (rho)",
-                    f'{stats.get("chi2n_rho", 0.0):.3g}',
-                    f'{stats.get("rms_rho", 0.0):.4g} arcsec',
-                ],
-            ]
-        )
-    if stats.get("nrv1", 0) > 0:
-        statistics_rows.append(
-            [
-                "RV1 (primary)",
-                f'{stats.get("chi2n_rv1", 0.0):.3g}',
-                f'{stats.get("rms_rv1", 0.0):.4g} km/s',
-            ]
-        )
-    if stats.get("nrv2", 0) > 0:
-        statistics_rows.append(
-            [
-                "RV2 (secondary)",
-                f'{stats.get("chi2n_rv2", 0.0):.3g}',
-                f'{stats.get("rms_rv2", 0.0):.4g} km/s',
-            ]
-        )
-    story.append(_pdf_table(statistics_rows, col_widths=[6 * cm, 4.5 * cm, 4.5 * cm]))
-
-    if derived:
-        story.append(Paragraph("Derived Quantities", _PDF_H2))
-        for warning in derived.get("warnings", []):
-            story.append(Paragraph(f"Note: {warning}", _PDF_WARN))
-        derived_rows = [["Quantity", "Value"]]
-        for key, value in derived.items():
-            if key != "warnings":
-                display_value = f"{value:.6g}" if isinstance(value, (int, float)) else str(value)
-                derived_rows.append([key, display_value])
-        if len(derived_rows) > 1:
-            story.append(_pdf_table(derived_rows, col_widths=[8 * cm, 7 * cm]))
-
-    point_table_labels = {
-        "pos": ("Positions", ["idx", "epoch", "theta", "rho", "err", "source", "dtheta", "drho", "included"]),
-        "rv1": ("RV1 (primary)", ["idx", "epoch", "rv", "err", "source", "drv", "included"]),
-        "rv2": ("RV2 (secondary)", ["idx", "epoch", "rv", "err", "source", "drv", "included"]),
-    }
-    for table_name, (title, columns) in point_table_labels.items():
-        rows = summary.get("point_tables", {}).get(table_name, [])
-        if not rows:
-            continue
-        story.append(Paragraph(title, _PDF_H2))
-        table_rows = [columns]
-        table_rows.extend([[str(row.get(column, "")) for column in columns] for row in rows])
-        story.append(_pdf_table(table_rows))
-
-    plotly_figs = summary.get("plotly_figs", [])
-    plot_images = []
-    plot_render_failed = False
-    for item in plotly_figs:
-        try:
-            plot_images.append(
-                (item.get("title", ""), io.BytesIO(_plotly_json_to_png(item["fig_json"])))
-            )
-        except Exception:
-            plot_render_failed = True
-
-    if plot_images:
-        story.append(PageBreak())
-        story.append(Paragraph("Plots", _PDF_H2))
-        for caption, image_source in plot_images:
-            image = ImageReader(image_source)
-            image_width, image_height = image.getSize()
-            max_width = A4[0] - 4 * cm
-            max_height = A4[1] - 6 * cm
-            draw_width = max_width
-            draw_height = image_height * (max_width / image_width)
-            if draw_height > max_height:
-                draw_height = max_height
-                draw_width = image_width * (max_height / image_height)
-            story.append(Paragraph(caption, _PDF_CAPTION))
-            story.append(RLImage(image_source, width=draw_width, height=draw_height))
-
-    if not plot_images or plot_render_failed:
-        fallback_names = []
-        fallback_names.extend(summary.get("plot_files", []))
-        fallback_names.extend(summary.get("residual_files", []))
-        if summary.get("residual_file"):
-            fallback_names.append(summary["residual_file"])
-        fallback_names = list(dict.fromkeys(fallback_names))
-        fallback_paths = [run_dir / name for name in fallback_names if (run_dir / name).exists()]
-        if fallback_paths:
-            story.append(PageBreak())
-            story.append(Paragraph("Saved Plot Files", _PDF_H2))
-            for path in fallback_paths:
-                story.append(Paragraph(path.name, _PDF_CAPTION))
-                story.append(RLImage(str(path), width=15 * cm, height=9 * cm))
-
-    doc.build(story)
-    return pdf_buffer.getvalue()
-
-# ---------------------------------------------------------
-# Page configuration
-# ---------------------------------------------------------
-
-st.set_page_config(
-    page_title="PySVOrbit",
-    layout="wide",
-)
-
-
-# ---------------------------------------------------------
-# Render website styling
-# ---------------------------------------------------------
-
-st.markdown(
-    """
-    <style>
-
-    :root {
-    --bg: #f4f6fa;
-    --panel: #ffffff;
-    --panel2: #f8fafc;
-    --text: #1f2937;
-    --muted: #5f6b7a;
-    --border: #d9dee7;
-    --accent: #6d4aff;
-    --accent2: #14b8a6;
-    --danger: #dc2626;
-}
-
-/* ---------- Main application ---------- */
-
-.stApp {
-    background:
-        radial-gradient(
-            1000px 600px at 10% -10%,
-            rgba(109, 74, 255, 0.08),
-            transparent 60%
-        ),
-        radial-gradient(
-            900px 600px at 110% 10%,
-            rgba(20, 184, 166, 0.07),
-            transparent 55%
-        ),
-        var(--bg);
-    color: var(--text);
-}
-
-/* ---------- Header ---------- */
-
-header[data-testid="stHeader"] {
-    background: transparent;
-}
-
-/* ---------- Main content ---------- */
-
-.block-container {
-    max-width: 1400px;
-    padding-top: 1.5rem;
-    padding-right: 2rem;
-    padding-bottom: 2rem;
-    padding-left: 2rem;
-}
-
-@media (max-width: 900px) {
-    .block-container {
-        padding-right: 1rem;
-        padding-left: 1rem;
-    }
-}
-
-/* ---------- Text ---------- */
-
-h1,
-h2,
-h3,
-h4 {
-    color: var(--text) !important;
-}
-
-p {
-    color: var(--text);
-}
-
-label {
-    color: var(--text) !important;
-}
-
-.pysvorbit-subtitle {
-    color: var(--muted) !important;
-    max-width: 750px;
-    line-height: 1.5;
-}
-
-/* ---------- Navigation ---------- */
-
-.pysvorbit-nav {
-    width: 100%;
-    border-bottom: 1px solid var(--border);
-    padding: 12px 0;
-    margin-bottom: 10px;
-}
-
-.pysvorbit-nav-inner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-}
-
-.pysvorbit-brand {
-    color: var(--text);
-    font-weight: 800;
-    letter-spacing: .2px;
-    font-size: 16px;
-}
-
-.pysvorbit-badge {
-    display: inline-block;
-    margin-left: 8px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    color: var(--muted) !important;
-    background: #ffffff;
-    font-size: 12px;
-    font-weight: 600;
-}
-
-/* ---------- Hero ---------- */
-
-.pysvorbit-hero {
-    padding: 18px 0 20px;
-}
-
-.pysvorbit-hero h1 {
-    margin: 0 0 8px 0;
-    font-size: 32px;
-    color: var(--text) !important;
-}
-
-/* ---------- Cards ---------- */
-
-div[data-testid="stVerticalBlockBorderWrapper"] {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
-}
-
-/* ---------- Step numbers ---------- */
-
-.step-num {
-    display: inline-flex;
-    width: 26px;
-    height: 26px;
-    align-items: center;
-    justify-content: center;
-    border-radius: 50%;
-    background: linear-gradient(
-        135deg,
-        var(--accent),
-        var(--accent2)
-    );
-    color: white !important;
-    font-size: 13px;
-    font-weight: 800;
-    margin-right: 8px;
-    vertical-align: middle;
-}
-
-/* ---------- Callout ---------- */
-
-.callout {
-    border: 1px solid var(--border);
-    border-left: 4px solid var(--accent);
-    border-radius: 10px;
-    padding: 10px 14px;
-    background: rgba(109, 74, 255, 0.06);
-    color: var(--text);
-    font-size: 14px;
-    margin: 12px 0;
-}
-
-/* ---------- Radio buttons ---------- */
-
-div[data-testid="stRadio"] label {
-    color: var(--text) !important;
-}
-
-div[data-testid="stRadio"] p {
-    color: var(--text) !important;
-}
-
-/* ---------- Select boxes ---------- */
-
-div[data-baseweb="select"] > div {
-    background: #ffffff !important;
-    border: 1px solid var(--border) !important;
-    border-radius: 12px;
-}
-
-div[data-baseweb="select"] span {
-    color: var(--text) !important;
-}
-
-div[data-baseweb="select"] input {
-    color: var(--text) !important;
-}
-
-div[data-baseweb="select"] svg {
-    fill: var(--text) !important;
-}
-
-/* ---------- Selectbox dropdown menu ---------- */
-
-div[role="listbox"] {
-    background: #ffffff !important;
-    border: 1px solid var(--border) !important;
-}
-
-div[role="option"] {
-    background: #ffffff !important;
-    color: var(--text) !important;
-}
-
-div[role="option"]:hover {
-    background: #f1efff !important;
-    color: var(--text) !important;
-}
-
-/* ---------- File uploader ---------- */
-
-section[data-testid="stFileUploaderDropzone"] {
-    background: #ffffff !important;
-    border: 1px dashed #b8c0cc !important;
-    border-radius: 12px;
-}
-
-section[data-testid="stFileUploaderDropzone"] * {
-    color: var(--text) !important;
-}
-
-section[data-testid="stFileUploaderDropzone"] small {
-    color: var(--muted) !important;
-}
-
-/* Upload button */
-
-section[data-testid="stFileUploaderDropzone"] button {
-    background: #ffffff !important;
-    color: var(--text) !important;
-    border: 1px solid var(--border) !important;
-}
-
-/* ---------- Success messages ---------- */
-
-div[data-testid="stAlert"] {
-    border-radius: 10px;
-}
-
-/* ---------- Buttons ---------- */
-
-div.stButton > button {
-    border-radius: 12px;
-    border: 1px solid var(--border);
-    background: #ffffff;
-    color: var(--text);
-    font-weight: 700;
-    padding: 10px 14px;
-}
-
-div.stButton > button:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-}
-
-div[data-testid="stDownloadButton"] > button {
-    border-radius: 12px;
-    border: 1px solid var(--border);
-    background: #ffffff;
-    color: var(--text);
-    font-weight: 700;
-    padding: 10px 14px;
-}
-
-div[data-testid="stDownloadButton"] > button:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-}
-
-div[data-testid="stDownloadButton"] > button[kind="primary"] {
-    background: linear-gradient(
-        135deg,
-        var(--accent),
-        var(--accent2)
-    );
-    border-color: transparent;
-    color: white !important;
-}
-
-/* ---------- Primary button ---------- */
-
-div.stButton > button[kind="primary"] {
-    background: linear-gradient(
-        135deg,
-        var(--accent),
-        var(--accent2)
-    );
-    border-color: transparent;
-    color: white !important;
-}
-
-div.stButton > button[kind="primary"]:hover {
-    color: white !important;
-    opacity: 0.92;
-}
-
-/* ---------- Divider ---------- */
-
-hr {
-    border-color: var(--border);
-}
-
-/* ---------- Footer ---------- */
-
-.pysvorbit-footer {
-    color: var(--muted);
-    font-size: 12px;
-    padding: 24px 0 10px;
-    line-height: 1.5;
-}
-
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-
-# ---------------------------------------------------------
-# Application paths
-# ---------------------------------------------------------
 
 APP_DIR = Path(__file__).resolve().parent
 EXAMPLES_DIR = APP_DIR / "static" / "examples"
+EXAMPLE_FILE = EXAMPLES_DIR / "example_visual_binary.inp"
+ICON = APP_DIR / "static" / "img" / "pysvorbit-icon.svg"
+REPO_URL = "https://github.com/mtalafha90/PySVOrbit"
 
+# Symbols as printed in the paper; the input file and the fit use W, w, K1...
+SYMBOLS = {"W": "Ω", "w": "ω", "K1": "K₁", "K2": "K₂", "V0": "V₀"}
 
-# ---------------------------------------------------------
-# Sample files
-# ---------------------------------------------------------
-
-SAMPLE_FILES = {
-    "Synthetic Visual Binary": "example_visual_binary.inp",
-    "GL765": "GL765_Test1.inp",
-    "HD New": "HD_New.inp",
-    "HIP12780": "HIP12780 _FIN379_Parallax1.inp",
-    "HIP51360": "HIP51360.inp",
-    "HIP53206": "HIP53206.inp",
-    "HIP72217 - Parallax 1": "HIP72217_parallax1.inp",
-    "HIP72217 - Parallax 2": "HIP72217_parallax2.inp",
+# backend.DERIVED_LABELS (masses and parallax from the fit) for display
+FIT_DERIVED_LABELS = {
+    "M_sin3i": "(M₁ + M₂) sin³i (M☉)",
+    "q": "Mass ratio q = M₂/M₁ = K₁/K₂",
+    "M_total": "Total mass M₁ + M₂ (M☉)",
+    "M1": "Primary mass M₁ (M☉)",
+    "M2": "Secondary mass M₂ (M☉)",
+    "a_AU": "Semi-major axis a (AU)",
+    "parallax_orbital_mas": "Orbital parallax (mas)",
+    "distance_pc": "Distance (pc)",
+}
+# app.compute_derived (masses from the parallax) for display
+PARALLAX_DERIVED_LABELS = {
+    "parallax_mas": "Parallax (mas)",
+    "distance_pc": "Distance (pc)",
+    "a_AU": "Semi-major axis a (AU)",
+    "P_yr": "Period used (years)",
+    "M_total_Msun": "Total mass M₁ + M₂ (M☉)",
+    "q_M2_over_M1": "Mass ratio q = M₂/M₁",
+    "M1_Msun": "Primary mass M₁ (M☉)",
+    "M2_Msun": "Secondary mass M₂ (M☉)",
 }
 
+# Title in app.orbplot_plotly() -> (heading, description, full width?)
+PLOT_INFO = {
+    "Visual Orbit": (
+        "Visual orbit",
+        "The fitted orbit on the sky, with north up and east to the left. Each measurement is "
+        "joined to where the fit puts the companion at that time; larger points are more precise.",
+        True),
+    "RV vs Time": (
+        "Radial velocities against time",
+        "The measured velocities of both stars, with the fitted curves.",
+        False),
+    "RV vs Phase": (
+        "Radial velocities against orbital phase",
+        "The same velocities folded on the period. Phase 0 is periastron; open points in the "
+        "shaded bands are repeats.",
+        False),
+    "RV residuals vs Phase": (
+        "Velocity residuals",
+        "Observed minus fitted velocity for each star. The dashed lines mark ± the RMS residual.",
+        True),
+    "Residuals: Δρ (separation)": (
+        "Separation residuals, Δρ",
+        "Observed minus fitted separation against time. The box on the right summarises their spread.",
+        False),
+    "Residuals: Δθ (position angle)": (
+        "Position-angle residuals, Δθ",
+        "Observed minus fitted position angle against time. The box on the right summarises "
+        "their spread.",
+        False),
+}
+MARKER_SYMBOLS = ["circle", "square", "diamond", "cross", "x", "triangle-up", "star"]
+DEFAULT_MARKER = {"colour": "#1f77b4", "size": 8, "symbol": "circle"}
 
-# ---------------------------------------------------------
-# Navigation
-# ---------------------------------------------------------
-
-st.markdown(
-    """
-    <div class="pysvorbit-nav">
-        <div class="pysvorbit-nav-inner">
-            <div class="pysvorbit-brand">
-                🛰️ Orbit Analysis for Visual & Spectroscopic Binaries
-                <span class="pysvorbit-badge">RV + Visual</span>
-            </div>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
+LOGO_SVG = (
+    '<svg width="40" height="40" viewBox="0 0 32 32" aria-hidden="true">'
+    '<ellipse cx="16" cy="16" rx="12" ry="8.5" transform="rotate(-25 16 16)" fill="none" '
+    'stroke="#ffffff" stroke-width="1.6" opacity=".6"/>'
+    '<circle cx="8.3" cy="19.6" r="3.3" fill="#fcd34d"/>'
+    '<circle cx="20.2" cy="6.8" r="2.1" fill="#93c5fd"/></svg>'
 )
 
+# Colours here work on both the light and the dark theme.
+CSS = """
+<style>
+.pysv-banner {
+  display: flex; align-items: center; gap: 14px; padding: 14px 20px; margin-bottom: 6px;
+  border-radius: 14px; background: linear-gradient(100deg, #0f1d3d, #172b5c); color: #f8fafc;
+}
+.pysv-banner svg { flex: none; }
+.pysv-banner .name { font-weight: 700; font-size: 1.3rem; letter-spacing: -.01em; line-height: 1.2; }
+.pysv-banner .tag { color: #b4c2df; font-size: .92rem; }
+.pysv-eyebrow {
+  margin: 0 0 -.4rem; font-size: .76rem; font-weight: 650; letter-spacing: .07em;
+  text-transform: uppercase; opacity: .7;
+}
+.pysv-table { width: 100%; border-collapse: collapse; font-size: .92rem; margin: .2rem 0 .6rem; }
+.pysv-table th {
+  text-align: left; font-weight: 600; font-size: .82rem; opacity: .75; padding: 8px 10px;
+  border-bottom: 1px solid rgba(128, 128, 128, .35); white-space: nowrap;
+}
+.pysv-table td { padding: 8px 10px; border-bottom: 1px solid rgba(128, 128, 128, .2); vertical-align: middle; }
+.pysv-table tr:last-child td { border-bottom: 0; }
+.pysv-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pysv-table .sym { font-weight: 700; display: inline-block; min-width: 1.9em; }
+.pysv-table .sub { opacity: .72; font-size: .9em; }
+.pysv-badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600;
+  border: 1px solid rgba(128, 128, 128, .4); white-space: nowrap;
+}
+.pysv-badge.fitted { background: rgba(59, 130, 246, .14); border-color: rgba(59, 130, 246, .5); }
+.pysv-footer { font-size: .84rem; opacity: .78; line-height: 1.55; }
+.pysv-footer p { margin: 0 0 .4rem; }
+section[data-testid="stSidebar"] h3 { font-size: 1.02rem; margin-top: .3rem; }
+</style>
+"""
 
-def start_new_fit():
-    """Clear the current Streamlit run and return to the input form."""
-    for state_key in (
-        "summary",
-        "run_dir",
-        "uploaded_path",
-        "fixel_map",
-        "pdf_bytes",
-        "plot_style_signature",
-    ):
-        st.session_state.pop(state_key, None)
 
-    for state_key in list(st.session_state):
-        if state_key.startswith(("point_", "fit_", "plot_")):
-            del st.session_state[state_key]
+def page_theme():
+    """'dark' or 'light', as the visitor's Streamlit theme is now."""
+    try:
+        return "dark" if st.context.theme.type == "dark" else "light"
+    except Exception:
+        return "light"
 
 
-def render_plot_card(item, plot_index):
-    """Render one Flask-style plot card and return its customized figure data."""
-    marker_symbols = ["circle", "square", "diamond", "triangle-up", "star"]
-    fig = go.Figure(json.loads(item["fig_json"]))
-    editable_trace_indexes = [
-        trace_index
-        for trace_index, trace in enumerate(fig.data)
-        if "markers" in (getattr(trace, "mode", None) or "")
-        and (
-            getattr(trace, "meta", None) is None
-            or not isinstance(getattr(trace, "meta", None), dict)
-            or trace.meta.get("marker_editable", True)
-        )
-    ]
+def esc(value):
+    return html.escape(str(value))
 
-    style_values = (plot_index, None, None, None)
-    if editable_trace_indexes:
-        control_col1, control_col2, control_col3 = st.columns([1, 1.35, 1.2])
-        color_key = f"plot_color_{plot_index}"
-        size_key = f"plot_size_{plot_index}"
-        symbol_key = f"plot_symbol_{plot_index}"
 
-        with control_col1:
-            color = st.color_picker(
-                "Color",
-                value=st.session_state.get(color_key, "#7c5cff"),
-                key=color_key,
-            )
-        with control_col2:
-            size = st.slider(
-                "Size",
-                min_value=3,
-                max_value=18,
-                value=st.session_state.get(size_key, 8),
-                key=size_key,
-            )
-        with control_col3:
-            selected_symbol = st.session_state.get(symbol_key, "circle")
-            symbol = st.selectbox(
-                "Symbol",
-                marker_symbols,
-                index=(
-                    marker_symbols.index(selected_symbol)
-                    if selected_symbol in marker_symbols
-                    else 0
-                ),
-                key=symbol_key,
-            )
+def html_table(header, rows, numeric=()):
+    """A small results table. Cells are escaped unless given as ('html', markup)."""
+    def cell(value):
+        return value[1] if isinstance(value, tuple) and value[0] == "html" else esc(value)
 
-        style_values = (plot_index, color, size, symbol)
-        for trace_index in editable_trace_indexes:
-            fig.data[trace_index].marker.color = color
-            fig.data[trace_index].marker.size = size
-            fig.data[trace_index].marker.symbol = symbol
+    head = "".join(f'<th class="{"num" if i in numeric else ""}">{esc(h)}</th>'
+                   for i, h in enumerate(header))
+    body = "".join(
+        "<tr>" + "".join(f'<td class="{"num" if i in numeric else ""}">{cell(v)}</td>'
+                         for i, v in enumerate(row)) + "</tr>"
+        for row in rows)
+    return f'<table class="pysv-table"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def show_html(markup):
+    st.markdown(markup, unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------- session ---
+
+def store_run(summary, run_dir=None, uploaded_path=None, fixel_map=None, fit_options=None):
+    """Keep a finished fit; new fits also reset the plot styles."""
+    state = st.session_state
+    new_fit = run_dir is not None
+    state["summary"] = summary
+    if new_fit:
+        state["run_dir"] = str(run_dir)
+        state["uploaded_path"] = str(uploaded_path)
+        state["fixel_map"] = fixel_map
+        state["fit_options"] = fit_options
+    state["fit_version"] = state.get("fit_version", 0) + 1
+    state.pop("pdf_bytes", None)
+    state.pop("fit_error", None)
+    for key in list(state):
+        if key.startswith("preset_") or (new_fit and key.startswith("plot_")):
+            del state[key]
+
+
+def clear_run():
+    for key in ("summary", "run_dir", "uploaded_path", "fixel_map", "fit_options",
+                "pdf_bytes", "fit_error", "pdf_signature", "open_tab"):
+        st.session_state.pop(key, None)
+    for key in list(st.session_state):
+        if key.startswith(("plot_", "preset_")):
+            del st.session_state[key]
+
+
+# ---------------------------------------------------------------- sidebar ---
+
+def sidebar_settings():
+    elnames = list(backend.orb.elname)
+    with st.sidebar:
+        st.markdown("### 1 · Data")
+        source = st.radio(
+            "Source of the data", ["sample", "upload"],
+            format_func={"sample": "Sample dataset", "upload": "Upload a file"}.get,
+            horizontal=True, key="source", label_visibility="collapsed")
+        sample_key = upload = None
+        if source == "sample":
+            sample_key = st.selectbox(
+                "Sample dataset", list(SAMPLE_LABELS), format_func=SAMPLE_LABELS.get,
+                key="sample_key",
+                help="The synthetic example is a made-up binary with positions, velocities and "
+                     "known answers: a good first try.")
+        else:
+            upload = st.file_uploader(
+                "Data file", type=["inp", "csv", "txt"], key="upload",
+                help=".inp is the classic orbit format; .csv and .txt files are comma-separated, "
+                     "with an instrument or source label on each row. A file may hold positions, "
+                     "radial velocities, or both.")
+            if EXAMPLE_FILE.exists():
+                st.download_button(
+                    "Download the example file", EXAMPLE_FILE.read_bytes(),
+                    file_name=EXAMPLE_FILE.name, icon=":material/download:", type="tertiary")
+
+        with st.form("fit_settings", border=False):
+            st.markdown("### 2 · Elements to fit")
+            st.caption("Ticked elements are fitted; unticked ones stay at the value in your file.")
+            for name in elnames:
+                st.checkbox(f"**{SYMBOLS.get(name, name)}** · {ELEMENT_SHORT_LABELS.get(name, '')}",
+                            value=True, key=f"fit_{name}")
+            st.caption("No radial velocities in your file? Untick K₁, K₂ and V₀: there is "
+                       "nothing to measure them with.")
+
+            st.markdown("### 3 · Options")
+            st.radio(
+                "Fitting method", ["bounded", "lm"],
+                format_func={"bounded": "Bounded (recommended)", "lm": "Levenberg–Marquardt"}.get,
+                captions=["Keeps 0 ≤ e < 1, 0° ≤ i ≤ 180°, P, a > 0 and K₁, K₂ ≥ 0 throughout "
+                          "the fit.", "No limits on the elements, as in version 1.0."],
+                key="fit_method")
+            st.radio(
+                "Position angles", ["file", "no"],
+                format_func={"file": "Precess to J2000.0", "no": "Use them as given"}.get,
+                captions=["Needs RA and Dec in the file; skipped if the file says Precess: no.",
+                          "For angles already referred to J2000.0."],
+                key="precess_choice")
+            run = st.form_submit_button("Run fit", type="primary", icon=":material/play_arrow:",
+                                        width="stretch")
+
+        with st.expander("What do P, T, e, a… mean?"):
+            st.markdown("\n".join(
+                f"- **{SYMBOLS.get(n, n)}**, {ELEMENT_FULL_NAMES.get(n, n).lower()}: "
+                f"{ELEMENT_GLOSSARY.get(n, '')}" for n in elnames))
 
     return {
-        **item,
-        "fig_json": fig.to_json(),
-        "style_values": style_values,
+        "run": run,
+        "source": source,
+        "sample_key": sample_key,
+        "upload": upload,
+        "fixel_map": {n: 1 if st.session_state.get(f"fit_{n}", True) else 0 for n in elnames},
+        "fit_method": st.session_state.get("fit_method", "bounded"),
+        "precess": False if st.session_state.get("precess_choice") == "no" else None,
     }
 
 
-if "summary" not in st.session_state:
-    if st.button("New Fit", key="new_fit"):
-        start_new_fit()
-        st.rerun()
+def run_new_fit(settings):
+    def fail(message, details=None):
+        st.session_state["fit_error"] = {"message": message, "details": details}
 
-
-# ---------------------------------------------------------
-# Hero
-# ---------------------------------------------------------
-
-st.markdown(
-    """
-    <div class="pysvorbit-hero">
-        <h1>Binary-Star Orbit Fitting</h1>
-        <div class="pysvorbit-subtitle">
-            This tool works out how two stars orbit each other from
-            your observations — and, if you provide a parallax,
-            how much each star weighs. New to this? Start with the
-            example file below and the glossary in step 2.
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-# ---------------------------------------------------------
-# Input selection
-# ---------------------------------------------------------
-
-# ---------------------------------------------------------
-# Input selection
-# ---------------------------------------------------------
-
-left_col, right_col = st.columns(2, gap="medium")
-
-with left_col:
-    with st.container(border=True):
-
-        st.markdown(
-            '<h2><span class="step-num">1</span>Upload your data</h2>',
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            '<p class="pysvorbit-subtitle">'
-            "Choose one of the provided sample files or upload your own data file."
-            "</p>",
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            '<div class="callout">'
-            "<strong>Tip:</strong> Start with a sample file if you are new to PySVOrbit."
-            "</div>",
-            unsafe_allow_html=True,
-        )
-
-        input_mode = st.radio(
-            "Choose input method:",
-            ["Sample file", "Upload file"],
-            horizontal=True,
-        )
-
-        # Default values
-        selected_path = None
-        selected_filename = None
-        sample_name = None
-        uploaded_file = None
-
-        # -------------------------------------------------
-        # Sample file
-        # -------------------------------------------------
-
-        if input_mode == "Sample file":
-
-            sample_name = st.selectbox(
-                "Select a sample file:",
-                list(SAMPLE_FILES.keys()),
-            )
-
-            selected_filename = SAMPLE_FILES[sample_name]
-            selected_path = EXAMPLES_DIR / selected_filename
-
-            if selected_path.exists():
-                st.success(f"Selected: {selected_filename}")
-            else:
-                st.error(f"Sample file not found: {selected_filename}")
-
-        # -------------------------------------------------
-        # User-uploaded file
-        # -------------------------------------------------
-
-        else:
-
-            uploaded_file = st.file_uploader(
-                "Upload your input file",
-                type=["inp", "csv"],
-            )
-
-            if uploaded_file is not None:
-                st.success(f"Uploaded: {uploaded_file.name}")
-
-
-with right_col:
-    with st.container(border=True):
-
-        st.markdown(
-            "<h2>What you'll get</h2>",
-            unsafe_allow_html=True,
-        )
-
-        st.markdown(
-            """
-            <ul>
-                <li>Orbital elements and fitted parameters</li>
-                <li>Radial velocity and orbit plots</li>
-                <li>Residuals and diagnostic information</li>
-                <li>Derived physical quantities</li>
-                <li>Downloadable results and PDF report</li>
-            </ul>
-            """,
-            unsafe_allow_html=True,
-        )
-
-
-# ---------------------------------------------------------
-# Sample-file selection
-# ---------------------------------------------------------
-
-
-# ---------------------------------------------------------
-# File upload
-# ---------------------------------------------------------
-
-
-# ---------------------------------------------------------
-# Temporary test button
-# ---------------------------------------------------------
-# ---------------------------------------------------------
-# Choose what to fit
-# ---------------------------------------------------------
-
-st.divider()
-
-with st.container(border=True):
-
-    st.markdown(
-        '<h2><span class="step-num">2</span>Choose what to fit</h2>',
-        unsafe_allow_html=True,
-    )
-
-    st.markdown(
-        '<p class="pysvorbit-subtitle">'
-        'Each orbital element below can be <b>fit</b> '
-        '(checked — the tool solves for its best value) or '
-        '<b>fixed</b> (unchecked — kept at the value from your file). '
-        'The fitter automatically holds unsupported RV parameters fixed '
-        'and respects elements prefixed with <code>*</code> in the file, '
-        'even if their checkboxes are selected.'
-        '</p>',
-        unsafe_allow_html=True,
-    )
-
-    # Get the orbital elements used by the existing backend
-    elnames = list(getattr(backend, "orb").elname)
-
-    # Store the user's fit/fix choices
-    fit_choices = {}
-
-    # Display the orbital-element checkboxes in columns
-    fit_columns = st.columns(4, gap="medium")
-
-    for index, name in enumerate(elnames):
-
-        with fit_columns[index % 4]:
-
-            fit_choices[name] = st.checkbox(
-                name,
-                value=True,
-                help=ELEMENT_GLOSSARY.get(name, ""),
-                key=f"fit_{name}",
-            )
-
-            short_label = ELEMENT_SHORT_LABELS.get(name, "")
-
-            if short_label:
-                st.caption(short_label)
-
-    option_columns = st.columns(2, gap="medium")
-    with option_columns[0]:
-        fit_method_label = st.radio(
-            "Fitting method",
-            ["Bounded (recommended)", "Levenberg–Marquardt (no limits; as in version 1.0)"],
-            help="Bounded keeps 0 ≤ e < 1, 0° ≤ i ≤ 180°, P, a > 0 and K1, K2 ≥ 0 "
-                 "throughout the fit.",
-            key="fit_method",
-        )
-    with option_columns[1]:
-        precess_label = st.radio(
-            "Position angles",
-            ["Precess to J2000.0 (unless the file says Precess: no)",
-             "Use them as given (already J2000.0)"],
-            help="Needs RA and Dec in the file.",
-            key="precess",
-        )
-st.divider()
-
-fit_method = "lm" if st.session_state.get("fit_method", "").startswith("Levenberg") else "bounded"
-precess = False if st.session_state.get("precess", "").startswith("Use them") else None
-
-
-if st.button("Run", type="primary"):
-
-    # -----------------------------------------------------
-    # Check that an input file has been selected
-    # -----------------------------------------------------
-
-    if input_mode == "Sample file":
-
-        selected_filename = SAMPLE_FILES[sample_name]
-        source_path = EXAMPLES_DIR / selected_filename
-
-        if not source_path.exists():
-            st.error(f"Sample file not found: {selected_filename}")
-            st.stop()
-
-    else:
-
-        if uploaded_file is None:
-            st.warning("Please select or upload an input file.")
-            st.stop()
-
-    # -----------------------------------------------------
-    # Create a temporary run directory
-    # -----------------------------------------------------
+    st.session_state.pop("fit_error", None)
+    if settings["source"] == "upload" and settings["upload"] is None:
+        return fail("Choose a file to upload, or switch to a sample dataset.")
+    if not any(settings["fixel_map"].values()):
+        return fail("Tick at least one element to fit.")
 
     run_dir = Path(tempfile.mkdtemp(prefix="pysvorbit_"))
-
     try:
-
-        # -------------------------------------------------
-        # Prepare the input file
-        # -------------------------------------------------
-
-        if input_mode == "Sample file":
-
-            uploaded_path = run_dir / selected_filename
-
-            shutil.copy2(source_path, uploaded_path)
-
+        if settings["source"] == "sample":
+            source = EXAMPLES_DIR / SAMPLE_FILES[settings["sample_key"]]
+            uploaded_path = run_dir / source.name
+            shutil.copy2(source, uploaded_path)
         else:
-
-            uploaded_path = run_dir / uploaded_file.name
-
-            with open(uploaded_path, "wb") as f:
-                f.write(uploaded_file.getbuffer())
-
-        # -------------------------------------------------
-        # Initial fit/fix settings
-        # -------------------------------------------------
-
-        fixel_map = {
-            name: 1 if fit_choices[name] else 0
-            for name in elnames
-        }
-
-        # -------------------------------------------------
-        # Run the existing PySVOrbit fitting code
-        # -------------------------------------------------
-
-        with st.spinner("Running orbit fitting..."):
-
-            summary = run_fit_to_dir(
-                run_dir=run_dir,
-                uploaded_path=uploaded_path,
-                fixel_map=fixel_map,
-                point_filter=None,
-                fit_method=fit_method,
-                precess=precess,
-            )
-
-        st.success("Orbit fitting completed successfully.")
-
-        # Keep the current run available across Streamlit reruns.
-        st.session_state["summary"] = summary
-        st.session_state["run_dir"] = str(run_dir)
-        st.session_state["uploaded_path"] = str(uploaded_path)
-        st.session_state["fixel_map"] = fixel_map
-        st.session_state["fit_options"] = {"fit_method": fit_method, "precess": precess}
-        st.session_state.pop("pdf_bytes", None)
-        for state_key in list(st.session_state):
-            if state_key.startswith("point_"):
-                del st.session_state[state_key]
-
-        st.write(f"Results generated in: `{run_dir}`")
-
+            upload = settings["upload"]
+            name = secure_filename(upload.name) or "data" + Path(upload.name).suffix.lower()
+            uploaded_path = run_dir / name
+            uploaded_path.write_bytes(upload.getbuffer())
+        fit_options = {"fit_method": settings["fit_method"], "precess": settings["precess"]}
+        with st.spinner("Fitting the orbit…"):
+            summary = run_fit_to_dir(run_dir=run_dir, uploaded_path=uploaded_path,
+                                     fixel_map=settings["fixel_map"], point_filter=None,
+                                     **fit_options)
     except Exception as exc:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        clear_run()          # do not leave the results of an earlier dataset on show
+        return fail(str(exc), traceback.format_exc())
+    store_run(summary, run_dir, uploaded_path, settings["fixel_map"], fit_options)
+    st.session_state["open_tab"] = "Overview"
 
-        st.error("Orbit fitting failed.")
-        st.exception(exc)
 
-# ---------------------------------------------------------
-# Display results
-# ---------------------------------------------------------
+# ------------------------------------------------------------------ pages ---
 
-if "summary" in st.session_state:
+def banner():
+    show_html(
+        f'<div class="pysv-banner">{LOGO_SVG}<div><div class="name">PySVOrbit</div>'
+        '<div class="tag">Orbits of visual and spectroscopic binary stars</div></div></div>')
 
-    summary = st.session_state["summary"]
-    run_dir = Path(st.session_state["run_dir"])
 
-    try:
-
-        st.divider()
-        st.header("Fit Results")
-        st.caption(f"Run ID: {summary.get('run_id', 'Unknown')}")
-
-        # -------------------------------------------------
-        # Results summary
-        # -------------------------------------------------
-
-        stats = summary.get("stats", {})
-        elements = summary.get("elements", [])
-        derived = summary.get("derived", {})
-        point_tables = summary.get("point_tables", {})
-
-        with st.container(border=True):
-            st.subheader("Summary")
-
-            st.markdown(
-                f"**Object:** {stats.get('name') or 'Unknown'} &nbsp;•&nbsp; "
-                f"**Positions:** {stats.get('npos', 0)} &nbsp;•&nbsp; "
-                f"**RV1:** {stats.get('nrv1', 0)} &nbsp;•&nbsp; "
-                f"**RV2:** {stats.get('nrv2', 0)} &nbsp;•&nbsp; "
-                f"**Parallax:** {stats.get('parallax', 0.0)} mas &nbsp;•&nbsp; "
-                f"**Chi²:** {stats.get('chi2', 0.0):.4g}"
-            )
-
-            action_col1, action_col2, action_col3 = st.columns([1, 1.35, 0.8])
-
-            with action_col1:
-                output_csv = summary.get("output_csv")
-                output_csv_path = run_dir / output_csv if output_csv else None
-                if output_csv_path and output_csv_path.exists():
-                    st.download_button(
-                        "Download CSV",
-                        data=output_csv_path.read_bytes(),
-                        file_name=output_csv_path.name,
-                        key="summary_download_csv",
-                        type="primary",
-                    )
-
-            with action_col2:
-                if "pdf_bytes" not in st.session_state:
-                    if st.button(
-                        "Generate PDF Report",
-                        key="summary_generate_pdf",
-                        type="primary",
-                    ):
-                        try:
-                            st.session_state["pdf_bytes"] = build_streamlit_pdf(
-                                summary,
-                                run_dir,
-                            )
-                            st.rerun()
-                        except Exception as exc:
-                            st.error("Could not generate the PDF report.")
-                            st.exception(exc)
-                else:
-                    st.download_button(
-                        "Download PDF Report",
-                        data=st.session_state["pdf_bytes"],
-                        file_name=f"{summary.get('run_id', 'pysvorbit')}_report.pdf",
-                        mime="application/pdf",
-                        key="summary_download_pdf",
-                        type="primary",
-                    )
-
-            with action_col3:
-                if st.button("New Fit", key="new_fit_results"):
-                    start_new_fit()
-                    st.rerun()
-
-            with st.expander("❔ How do I tell if this is a good fit?"):
-                st.markdown(
-                    "Look at **reduced chi² per data type** below: values close to "
-                    "**1** mean the fit matches your data about as well as your "
-                    "quoted measurement errors would predict. Also check **RMS** "
-                    "(root-mean-square residual), which shows how far the fit "
-                    "typically misses each data point in real units."
-                )
-
+def render_fit_error(error):
+    with st.container(border=True):
+        st.error(f"**The fit did not run.** {error['message']}", icon=":material/error:")
         st.markdown(
-            """
-            <div class="pysvorbit-subtitle">
-                The following results were calculated from the selected input data
-                using the PySVOrbit orbit-fitting backend.
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+            "**Common causes to check**\n"
+            "- Not enough data points for the number of elements ticked as fitted. "
+            "Try fixing more elements.\n"
+            "- The header lines (`Object`, `RA`, `Dec`, `Parallax`) are not laid out the way the "
+            "file type expects. Compare with the example file.\n"
+            "- A data row is missing a column, or uses commas where the file type does not "
+            "expect them (or the other way round).\n"
+            "- Numbers use a comma as the decimal separator (`12,34`) instead of a full stop "
+            "(`12.34`).")
+        if error.get("details"):
+            with st.expander("Technical details (for debugging)"):
+                st.code(error["details"], language=None)
 
-        # -------------------------------------------------
-        # Orbital elements
-        # -------------------------------------------------
 
-        if elements:
-            st.subheader("Orbital Elements")
-            st.dataframe(elements, width="stretch", hide_index=True)
-
-        # -------------------------------------------------
-        # Fit statistics
-        # -------------------------------------------------
-
+def render_welcome():
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        show_html('<p class="pysv-eyebrow">New fit</p>')
+        st.markdown("## Fit a binary-star orbit")
+        st.markdown(
+            "Fit positions on the sky (visual or interferometric astrometry), radial velocities, "
+            "or both together. You get the orbital elements with their uncertainties and "
+            "interactive plots and, when both kinds of data are present, the masses and orbital "
+            "parallax.")
         with st.container(border=True):
-
+            st.markdown("#### How to start")
             st.markdown(
-                "<h2>Fit Statistics</h2>",
-                unsafe_allow_html=True,
-            )
+                "1. **Choose your data** in the sidebar: a sample dataset, or your own file.\n"
+                "2. **Tick the elements to fit.** The others stay at the values in your file.\n"
+                "3. **Press Run fit.** Most fits take a few seconds.")
+            st.caption("On a phone, open the sidebar with the arrow at the top left.")
+        st.info("New here? Run the **Synthetic example** first: a made-up binary with known answers.",
+                icon=":material/lightbulb:")
+    with right:
+        with st.container(border=True):
+            st.markdown("#### What you will get")
+            st.markdown(
+                "- The best-fit orbital elements, each with its uncertainty (± 1σ).\n"
+                "- Interactive orbit and velocity plots, with the residuals: how far the fit "
+                "misses each point.\n"
+                "- With velocities of both stars and astrometry: the masses, orbital parallax and "
+                "distance measured by the fit itself.\n"
+                "- With a parallax in the file: the masses of the two stars in solar masses.\n"
+                "- A results file (CSV) and a PDF report to download.")
+        with st.expander("What is a “fit”, exactly?"):
+            st.markdown(
+                "The tool starts from the elements in your file and adjusts the ticked ones, step "
+                "by step, until the predicted orbit matches your observations as closely as "
+                "possible. This is called **least-squares fitting**.\n\n"
+                "The **error** on each element shows how tightly the data pin it down. A small "
+                "error means the data constrain it well; a large one means it is only loosely "
+                "determined, often because there are few observations or they are unevenly spread "
+                "around the orbit.")
 
-            stat_col1, stat_col2, stat_col3, stat_col4 = st.columns(4)
 
-            with stat_col1:
-                st.metric(
-                    "Data points",
-                    stats.get("npos", 0),
-                )
+# ------------------------------------------------------------- the plots ---
 
-            with stat_col2:
-                st.metric(
-                    "RV1 points",
-                    stats.get("nrv1", 0),
-                )
+def mark_styled(index, prop):
+    """Remember which marker properties the visitor changed for a plot."""
+    changed = set(st.session_state.get(f"plot_changed_{index}", ()))
+    changed.add(prop)
+    st.session_state[f"plot_changed_{index}"] = changed
 
-            with stat_col3:
-                st.metric(
-                    "RV2 points",
-                    stats.get("nrv2", 0),
-                )
 
-            with stat_col4:
-                st.metric(
-                    "Parallax (mas)",
-                    f"{stats.get('parallax', 0.0):.6g}",
-                )
+def reset_style(index):
+    st.session_state[f"plot_changed_{index}"] = set()
+    st.session_state[f"plot_colour_{index}"] = DEFAULT_MARKER["colour"]
+    st.session_state[f"plot_size_{index}"] = DEFAULT_MARKER["size"]
+    st.session_state[f"plot_symbol_{index}"] = DEFAULT_MARKER["symbol"]
 
-            st.markdown("### Goodness of fit")
 
-            statistics_rows = []
+def styled_figure(item, index):
+    """The figure as a dict, in the light theme, with the visitor's marker style."""
+    fig = json.loads(item["fig_json"])
+    changed = st.session_state.get(f"plot_changed_{index}", set())
+    if changed:
+        values = {"colour": ("color", st.session_state.get(f"plot_colour_{index}")),
+                  "size": ("size", st.session_state.get(f"plot_size_{index}")),
+                  "symbol": ("symbol", st.session_state.get(f"plot_symbol_{index}"))}
+        for trace in fig.get("data", []):
+            meta = trace.get("meta")
+            editable = not (isinstance(meta, dict) and meta.get("marker_editable") is False)
+            if "markers" in (trace.get("mode") or "") and editable:
+                marker = trace.setdefault("marker", {})
+                for prop in changed:
+                    key, value = values[prop]
+                    if value is not None:
+                        marker[key] = value
+    return fig
 
-            if stats.get("npos", 0) > 0:
-                statistics_rows.append(
-                    {
-                        "Data type": "Position angle (θ)",
-                        "Reduced χ²": f"{stats.get('chi2n_theta', 0.0):.3g}",
-                        "RMS residual": f"{stats.get('rms_theta', 0.0):.4g}°",
-                    }
-                )
 
-                statistics_rows.append(
-                    {
-                        "Data type": "Separation (ρ)",
-                        "Reduced χ²": f"{stats.get('chi2n_rho', 0.0):.3g}",
-                        "RMS residual": f"{stats.get('rms_rho', 0.0):.4g}″",
-                    }
-                )
+def style_signature(figs):
+    return tuple(
+        (tuple(sorted(st.session_state.get(f"plot_changed_{i}", ()))),
+         st.session_state.get(f"plot_colour_{i}"), st.session_state.get(f"plot_size_{i}"),
+         st.session_state.get(f"plot_symbol_{i}"))
+        for i in range(len(figs)))
 
-            if stats.get("nrv1", 0) > 0:
-                statistics_rows.append(
-                    {
-                        "Data type": "RV1 (primary)",
-                        "Reduced χ²": f"{stats.get('chi2n_rv1', 0.0):.3g}",
-                        "RMS residual": f"{stats.get('rms_rv1', 0.0):.4g} km/s",
-                    }
-                )
 
-            if stats.get("nrv2", 0) > 0:
-                statistics_rows.append(
-                    {
-                        "Data type": "RV2 (secondary)",
-                        "Reduced χ²": f"{stats.get('chi2n_rv2', 0.0):.3g}",
-                        "RMS residual": f"{stats.get('rms_rv2', 0.0):.4g} km/s",
-                    }
-                )
+def plot_card(index, item, theme):
+    heading, description, _ = PLOT_INFO.get(item.get("title"), (item.get("title", "Plot"), "", False))
+    with st.container(border=True):
+        st.markdown(f"**{heading}**")
+        if description:
+            st.caption(description)
+        with st.popover("Marker style", icon=":material/palette:"):
+            for prop, default in DEFAULT_MARKER.items():
+                st.session_state.setdefault(f"plot_{prop}_{index}", default)
+            st.color_picker("Colour", key=f"plot_colour_{index}",
+                            on_change=mark_styled, args=(index, "colour"))
+            st.slider("Size", 3, 18, key=f"plot_size_{index}",
+                      on_change=mark_styled, args=(index, "size"))
+            st.selectbox("Symbol", MARKER_SYMBOLS, key=f"plot_symbol_{index}",
+                         on_change=mark_styled, args=(index, "symbol"))
+            st.button("Reset", key=f"plot_reset_{index}", on_click=reset_style, args=(index,))
+        fig = themed_figure(styled_figure(item, index), theme)
+        # A vertical toolbar in the right margin keeps clear of the legend.
+        fig["layout"]["modebar"] = {"orientation": "v"}
+        fig["layout"]["margin"] = {**fig["layout"].get("margin", {}), "r": 56}
+        file_stem = "pysvorbit_" + "".join(c if c.isalnum() else "_" for c in heading.lower()).strip("_")
+        st.plotly_chart(
+            go.Figure(fig), theme=None, width="stretch",
+            key=f"chart_{st.session_state.get('fit_version', 0)}_{index}_{theme}",
+            config={"displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"],
+                    "toImageButtonOptions": {"format": "png", "scale": 2, "filename": file_stem}})
 
-            if statistics_rows:
-                st.table(statistics_rows)
-            else:
-                st.info("No fit statistics are available.")
 
-        # -------------------------------------------------
-        # Derived quantities
-        # -------------------------------------------------
+def render_plots(summary):
+    figs = summary.get("plotly_figs") or []
+    if not figs:
+        st.info("No plots were made for this fit. This usually means the dataset has no positions "
+                "or velocities, or the plots could not be built.")
+        return
+    st.caption("Drag across a plot to zoom in and double-click to zoom out again. Click a legend "
+               "entry to hide or show it. The toolbar on the right of each plot pans, zooms and "
+               "saves it as an image.")
+    theme = page_theme()
+    pending = []
 
-        fit_derived = summary.get("fit_derived") or []
+    def flush():
+        if pending:
+            columns = st.columns(2, gap="medium")
+            for column, (i, it) in zip(columns, pending):
+                with column:
+                    plot_card(i, it, theme)
+            pending.clear()
+
+    for index, item in enumerate(figs):
+        wide = PLOT_INFO.get(item.get("title"), ("", "", False))[2]
+        if wide:
+            flush()
+            plot_card(index, item, theme)
+        else:
+            pending.append((index, item))
+            if len(pending) == 2:
+                flush()
+    flush()
+
+
+# --------------------------------------------------------------- overview ---
+
+def render_overview(summary):
+    stats = summary.get("stats") or {}
+    elements = summary.get("elements") or []
+    fit_derived = summary.get("fit_derived") or []
+    derived = summary.get("derived") or {}
+    npos, nrv1, nrv2 = (int(stats.get(k, 0) or 0) for k in ("npos", "nrv1", "nrv2"))
+
+    left, right = st.columns([7, 5], gap="large")
+    with left:
+        with st.container(border=True):
+            st.markdown("#### Orbital elements")
+            st.caption("Best-fit values with 1σ errors. Each value is rounded to match its error "
+                       "(given to two significant figures).")
+            rows = []
+            for row in elements:
+                fitted = row.get("fit") == 1
+                value, error = value_error(row["value"], row.get("err") if fitted else None)
+                name = row["name"]
+                rows.append([
+                    ("html", f'<span class="sym">{esc(SYMBOLS.get(name, name))}</span> '
+                             f'<span class="sub">{esc(ELEMENT_FULL_NAMES.get(name, ""))}</span>'),
+                    value, error if fitted and error else "—",
+                    (row.get("unit") or "").replace('"', "″"),
+                    ("html", '<span class="pysv-badge fitted">Fitted</span>' if fitted
+                     else '<span class="pysv-badge">Fixed</span>'),
+                ])
+            show_html(html_table(["Element", "Value", "± 1σ", "Unit", "Status"], rows, numeric=(1, 2)))
+            with st.expander("What do these elements mean?"):
+                st.markdown("\n".join(
+                    f"- **{SYMBOLS.get(r['name'], r['name'])}**: {ELEMENT_GLOSSARY[r['name']]}"
+                    for r in elements if r["name"] in ELEMENT_GLOSSARY))
+
+        if npos or nrv1 or nrv2:
+            with st.container(border=True):
+                st.markdown("#### Fit quality")
+                st.caption("A reduced χ² close to 1 means the fit matches the data about as well "
+                           "as the quoted errors predict. RMS is the typical miss, in real units.")
+                rows = []
+                if npos:
+                    rows += [["Position angle θ", npos, f"{stats.get('chi2n_theta', 0):.3g}",
+                              f"{stats.get('rms_theta', 0):.3g}°"],
+                             ["Separation ρ", npos, f"{stats.get('chi2n_rho', 0):.3g}",
+                              f"{stats.get('rms_rho', 0):.3g}″"]]
+                if nrv1:
+                    rows.append(["Velocity, primary", nrv1, f"{stats.get('chi2n_rv1', 0):.3g}",
+                                 f"{stats.get('rms_rv1', 0):.3g} km/s"])
+                if nrv2:
+                    rows.append(["Velocity, secondary", nrv2, f"{stats.get('chi2n_rv2', 0):.3g}",
+                                 f"{stats.get('rms_rv2', 0):.3g} km/s"])
+                show_html(html_table(["Data", "N", "Reduced χ²", "RMS"], rows, numeric=(1, 2, 3)))
+                with st.expander("How do I tell if this is a good fit?"):
+                    st.markdown(
+                        "Values of **reduced χ²** close to **1** mean the fit matches your data "
+                        "about as well as your quoted errors predict. Much **larger than 1** "
+                        "usually means the model does not quite match the data, or the errors are "
+                        "too small; much **smaller than 1** usually means the errors are too "
+                        "large.\n\nThe **RMS** (root-mean-square residual) tells you, in real "
+                        "units, how far the fit typically misses each point. The plots show where "
+                        "the misses are.")
+
+    with right:
         if fit_derived:
-            st.subheader("Masses and Orbital Parallax from the Fit")
-            st.caption(
-                "The two velocity amplitudes fix the size of the orbit in kilometres and the "
-                "astrometry fixes it in arcseconds, so together they measure the parallax. "
-                "Errors are 1σ, from random draws from the full covariance of the fit."
-            )
-            st.dataframe(
-                [{"Quantity": r["label"], "Value": r["value"], "± 1σ": r["error"]}
-                 for r in fit_derived],
-                width="stretch",
-                hide_index=True,
-            )
-
-        if derived:
-            st.subheader("Derived Quantities")
-            derived_rows = [
-                {
-                    "Quantity": key,
-                    "Value": f"{value:.6g}"
-                    if isinstance(value, (int, float))
-                    else str(value),
-                }
-                for key, value in derived.items()
-                if key != "warnings"
-            ]
-            if derived_rows:
-                st.dataframe(derived_rows, width="stretch", hide_index=True)
-            for warning in derived.get("warnings", []):
-                st.warning(warning)
-
-        # -------------------------------------------------
-        # Recalculate derived quantities
-        # -------------------------------------------------
+            with st.container(border=True):
+                st.markdown("#### Masses and orbital parallax from the fit")
+                st.caption("The two velocity amplitudes give the size of the orbit in kilometres "
+                           "and the astrometry gives it in arcseconds, so together they measure "
+                           "the parallax without assuming one. Errors are 1σ, from random draws "
+                           "from the full covariance of the fit.")
+                rows = [[FIT_DERIVED_LABELS.get(r.get("key"), r.get("label", "")), r.get("value", ""),
+                         r.get("error") or "—"] for r in fit_derived]
+                show_html(html_table(["Quantity", "Value", "± 1σ"], rows, numeric=(1, 2)))
 
         with st.container(border=True):
-            st.subheader("Recalculate Derived Quantities")
-
-            recompute_options = [""] + list(DERIVED_QUANTITY_LABELS)
-            override_key = st.selectbox(
-                "Quantity to use as the known value:",
-                recompute_options,
-                format_func=lambda key: (
-                    "Use parallax from file"
-                    if not key
-                    else DERIVED_QUANTITY_LABELS[key]
-                ),
-                key="recompute_key",
-            )
-            override_raw = st.text_input(
-                "Value:",
-                placeholder="Enter a positive number",
-                key="recompute_value",
-            )
-
-            if st.button("Recalculate", key="recalculate_derived"):
-                override_value = None
-
-                if override_key:
-                    if not override_raw.strip():
-                        st.warning("Enter a value to use for that quantity.")
-                    else:
-                        try:
-                            override_value = float(override_raw.strip())
-                        except ValueError:
-                            st.warning("That doesn't look like a number.")
-                        else:
-                            if override_value <= 0:
-                                st.warning("Please enter a positive number.")
-                                override_value = None
-
-                if not override_key or override_value is not None:
-                    current_summary = st.session_state["summary"]
-                    recalculated_derived = compute_derived(
-                        current_summary.get("elements", []),
-                        current_summary.get("stats", {}),
-                        override_key or None,
-                        override_value,
-                    )
-                    updated_summary = dict(current_summary)
-                    updated_summary["derived"] = recalculated_derived
-                    st.session_state["summary"] = updated_summary
-                    st.rerun()
-
-        # -------------------------------------------------
-        # Point tables
-        # -------------------------------------------------
-
-        point_table_specs = {
-            "pos": (
-                "Positions",
-                ["Epoch", "PA θ (°)", "Sep ρ (arcsec)", "Err", "Source", "Δθ", "Δρ"],
-            ),
-            "rv1": (
-                "RV1 (primary)",
-                ["Epoch", "RV (km/s)", "Err", "Source", "ΔRV"],
-            ),
-            "rv2": (
-                "RV2 (secondary)",
-                ["Epoch", "RV (km/s)", "Err", "Source", "ΔRV"],
-            ),
-        }
-
-        for table_name, rows in point_tables.items():
+            st.markdown("#### Masses from the parallax")
+            st.caption("From the parallax in your file (or a value you enter below) and Kepler’s "
+                       "third law.")
+            for warning in derived.get("warnings", []):
+                st.warning(warning, icon=":material/warning:")
+            rows = []
+            for key, label in PARALLAX_DERIVED_LABELS.items():
+                if isinstance(derived.get(key), (int, float)):
+                    shown = label + (" · entered" if derived.get("override_key") == key else "")
+                    rows.append([shown, f"{derived[key]:.4g}"])
             if rows:
-                for row in rows:
-                    state_key = f"point_{table_name}_{row['idx']}"
-                    if state_key not in st.session_state:
-                        st.session_state[state_key] = row.get("included", True)
-
-        flip_request = None
-        for table_name, (table_title, headers) in point_table_specs.items():
-            rows = point_tables.get(table_name, [])
-            if not rows:
-                continue
-
-            st.subheader(f"{table_title} ({len(rows)})")
-            select_col, none_col = st.columns(2)
-            with select_col:
-                if st.button("Select All", key=f"select_all_{table_name}"):
-                    for row in rows:
-                        st.session_state[f"point_{table_name}_{row['idx']}"] = True
-                    st.rerun()
-            with none_col:
-                if st.button("Select None", key=f"select_none_{table_name}"):
-                    for row in rows:
-                        st.session_state[f"point_{table_name}_{row['idx']}"] = False
-                    st.rerun()
-
-            if table_name == "pos":
-                st.caption("Flip a position by 180° and refit; press Undo flip to restore it.")
-            header_columns = st.columns(len(headers) + 1 + (table_name == "pos"))
-            header_columns[0].caption("Keep")
-            for column, header in zip(header_columns[1:], headers):
-                column.caption(header)
-            if table_name == "pos":
-                header_columns[-1].caption("Flip")
-
-            for row in rows:
-                row_columns = st.columns(len(headers) + 1 + (table_name == "pos"))
-                row_columns[0].checkbox(
-                    "Keep point",
-                    key=f"point_{table_name}_{row['idx']}",
-                    label_visibility="collapsed",
-                )
-                if table_name == "pos":
-                    values = (
-                        f"{row['epoch']:.4f}",
-                        f"{row['theta']:.4f}",
-                        f"{row['rho']:.4f}",
-                        f"{row['err']:.4g}",
-                        row["source"],
-                        f"{row['dtheta']:.4f}",
-                        f"{row['drho']:.4f}",
-                    )
-                else:
-                    values = (
-                        f"{row['epoch']:.4f}",
-                        f"{row['rv']:.4f}",
-                        f"{row['err']:.4g}",
-                        row["source"],
-                        f"{row['drv']:.4f}",
-                    )
-                for column, value in zip(row_columns[1:], values):
-                    column.write(value)
-                if table_name == "pos":
-                    label = "Undo flip" if row.get("flipped") else "Flip 180°"
-                    if row_columns[-1].button(label, key=f"flip_pos_{row['idx']}"):
-                        flip_request = row["idx"]
-
-        # -------------------------------------------------
-        # Refit with selected points
-        # -------------------------------------------------
-
-        refit_requested = st.button("Refit", type="primary", key="refit")
-        if refit_requested or flip_request is not None:
-            flipped_positions = set(summary.get("flipped_positions") or [])
-            if flip_request is not None:
-                flipped_positions.symmetric_difference_update({flip_request})
-            point_filter = {
-                table_name: [
-                    row["idx"]
-                    for row in point_tables.get(table_name, [])
-                    if st.session_state.get(
-                        f"point_{table_name}_{row['idx']}",
-                        row.get("included", True),
-                    )
-                ]
-                for table_name in ("pos", "rv1", "rv2")
-            }
-
-            if not any(point_filter.values()):
-                st.warning("Select at least one observation before refitting.")
+                show_html(html_table(["Quantity", "Value"], rows, numeric=(1,)))
             else:
-                try:
-                    with st.spinner("Refitting with selected points..."):
-                        refit_summary = run_fit_to_dir(
-                            run_dir=Path(st.session_state["run_dir"]),
-                            uploaded_path=Path(st.session_state["uploaded_path"]),
-                            fixel_map=st.session_state["fixel_map"],
-                            point_filter=point_filter,
-                            flipped_positions=sorted(flipped_positions),
-                            **st.session_state.get("fit_options", {}),
-                        )
-                    st.session_state["summary"] = refit_summary
-                    st.session_state["run_dir"] = str(run_dir)
-                    st.session_state["uploaded_path"] = str(
-                        st.session_state["uploaded_path"]
-                    )
-                    st.session_state["fixel_map"] = st.session_state["fixel_map"]
-                    st.session_state.pop("pdf_bytes", None)
-                    st.rerun()
-                except Exception as exc:
-                    st.error("Refit failed.")
-                    st.exception(exc)
+                st.caption("Not available for this fit.")
+            render_recalculate(summary)
 
-        # -------------------------------------------------
-        # Display Plotly figures generated by PySVOrbit
-        # -------------------------------------------------
 
-        plotly_figs = summary.get("plotly_figs", [])
+def render_recalculate(summary):
+    derived = summary.get("derived") or {}
+    with st.expander("Know one of these instead? Enter it to work out the rest",
+                     icon=":material/tune:", expanded=bool(derived.get("override_key"))):
+        st.caption("Parallax, distance, physical size (a in AU), total mass and the individual "
+                   "masses are linked by the same physics. If you do not have (or do not trust) "
+                   "the parallax but know, say, the primary’s mass from its spectral type, enter "
+                   "that instead and the rest is worked out from it.")
+        with st.form("recalculate", border=False):
+            key = st.selectbox(
+                "Quantity you know", [""] + list(DERIVED_QUANTITY_LABELS),
+                format_func=lambda k: ("Use the parallax from the file" if not k
+                                       else PARALLAX_DERIVED_LABELS.get(k, DERIVED_QUANTITY_LABELS[k])),
+                key="recompute_key")
+            value = st.number_input("Its value", min_value=0.0, value=None, step=0.1,
+                                           format="%.6g", placeholder="Value", key="recompute_value")
+            submitted = st.form_submit_button("Recalculate", icon=":material/calculate:")
+    if not submitted:
+        return
+    if key and not value:
+        st.warning("Enter a positive value for that quantity.")
+        return
+    updated = dict(summary)
+    updated["derived"] = compute_derived(summary.get("elements", []), summary.get("stats", {}),
+                                         key or None, value if key else None)
+    st.session_state["summary"] = updated
+    st.session_state.pop("pdf_bytes", None)
+    st.rerun()
 
-        if plotly_figs:
-            st.subheader("Interactive Plots")
-            st.caption("Zoom/pan and adjust marker style. Click a plot to enlarge.")
-            customized_plotly_figs = []
 
-            for row_start in range(0, len(plotly_figs), 2):
-                plot_columns = st.columns(2, gap="medium")
-                for column, (plot_index, item) in zip(
-                    plot_columns,
-                    enumerate(plotly_figs[row_start : row_start + 2], start=row_start),
-                ):
-                    with column:
-                        with st.container(border=True):
-                            title = item.get("title", "Plot")
-                            st.markdown(f"### {title}")
-                            customized_item = render_plot_card(item, plot_index)
-                            customized_plotly_figs.append(customized_item)
-                            fig = go.Figure(
-                                json.loads(customized_item["fig_json"])
-                            )
-                            st.plotly_chart(fig, width="stretch")
+# ------------------------------------------------------------ data points ---
 
-            style_signature = tuple(
-                item["style_values"] for item in customized_plotly_figs
-            )
-            if st.session_state.get("plot_style_signature") != style_signature:
-                st.session_state["plot_style_signature"] = style_signature
-                st.session_state.pop("pdf_bytes", None)
-
-            summary["plotly_figs"] = customized_plotly_figs
-            st.session_state["summary"] = summary
+def points_frame(key, rows, stats, preset):
+    """The observations of one kind as an editable table, indexed by file row."""
+    records = []
+    for row in rows:
+        used = row.get("included", True) if preset is None else preset
+        if key == "pos":
+            rms_t, rms_r = stats.get("rms_theta") or 0, stats.get("rms_rho") or 0
+            outlier = (rms_t and abs(row["dtheta"]) > 3 * rms_t) or (rms_r and abs(row["drho"]) > 3 * rms_r)
+            records.append({"Use": used, "Flip 180°": bool(row.get("flipped")),
+                            "Epoch": row["epoch"], "θ (°)": row["theta"], "ρ (″)": row["rho"],
+                            "Error (″)": row["err"], "Source": row.get("source", ""),
+                            "Δθ (°)": row["dtheta"], "Δρ (″)": row["drho"],
+                            "Note": "⚠ > 3× RMS" if outlier else ""})
         else:
-            st.info("No Plotly figures were found.")
+            rms = stats.get(f"rms_{key}") or 0
+            outlier = rms and abs(row["drv"]) > 3 * rms
+            records.append({"Use": used, "Epoch": row["epoch"], "RV (km/s)": row["rv"],
+                            "Error (km/s)": row["err"], "Source": row.get("source", ""),
+                            "ΔRV (km/s)": row["drv"], "Note": "⚠ > 3× RMS" if outlier else ""})
+    return pd.DataFrame(records, index=[row["idx"] for row in rows])
 
+
+def render_data_points(summary):
+    tables = summary.get("point_tables") or {}
+    stats = summary.get("stats") or {}
+    version = st.session_state.get("fit_version", 0)
+    st.info("Untick points to leave them out, and tick **Flip 180°** to turn a position angle round. "
+            "Then press **Refit**. Points marked ⚠ miss the fit by more than 3 times the typical "
+            "(RMS) residual: worth a look, but not necessarily wrong.", icon=":material/info:")
+
+    selections, flips, total = {}, set(), 0
+    for key, title in (("pos", "Positions"), ("rv1", "Velocities, primary"),
+                       ("rv2", "Velocities, secondary")):
+        rows = tables.get(key) or []
+        if not rows:
+            continue
+        total += len(rows)
+        with st.container(border=True):
+            head, all_col, none_col = st.columns([6, 1.3, 1.3], vertical_alignment="center")
+            head.markdown(f"**{title}** · {len(rows)}")
+            for column, label, value in ((all_col, "Select all", True), (none_col, "Select none", False)):
+                if column.button(label, key=f"{label}_{key}", width="stretch"):
+                    st.session_state[f"preset_{key}"] = value
+                    st.session_state[f"preset_rev_{key}"] = st.session_state.get(f"preset_rev_{key}", 0) + 1
+                    st.rerun()
+            frame = points_frame(key, rows, stats, st.session_state.get(f"preset_{key}"))
+            config = {c: st.column_config.NumberColumn(c, format="%.4f") for c in frame.columns
+                      if frame[c].dtype.kind == "f"}
+            config.update({
+                "Use": st.column_config.CheckboxColumn("Use", help="Untick to leave this point out"),
+                "Flip 180°": st.column_config.CheckboxColumn(
+                    "Flip 180°", help="Turn this position angle round by 180°"),
+                "Error (″)": st.column_config.NumberColumn("Error (″)", format="%.4g"),
+                "Error (km/s)": st.column_config.NumberColumn("Error (km/s)", format="%.4g"),
+            })
+            edited = st.data_editor(
+                frame, key=f"editor_{key}_{version}_{st.session_state.get(f'preset_rev_{key}', 0)}",
+                hide_index=True, width="stretch", column_config=config,
+                disabled=[c for c in frame.columns if c not in ("Use", "Flip 180°")])
+            selections[key] = [int(i) for i in edited.index[edited["Use"].astype(bool)]]
+            if key == "pos":
+                flips = {int(i) for i in edited.index[edited["Flip 180°"].astype(bool)]}
+
+    used = sum(len(v) for v in selections.values())
+    note, action = st.columns([3, 2], vertical_alignment="center")
+    note.caption(f"{used} of {total} points selected"
+                 + (f" ({total - used} left out)." if used < total else "."))
+    if action.button("Refit with the selected points", type="primary", icon=":material/refresh:",
+                     width="stretch", key="refit"):
+        refit(selections, flips)
+
+
+def refit(selections, flips):
+    if not any(selections.values()):
+        st.warning("Select at least one observation before refitting.")
+        return
+    try:
+        with st.spinner("Refitting with the selected points…"):
+            summary = run_fit_to_dir(
+                run_dir=Path(st.session_state["run_dir"]),
+                uploaded_path=Path(st.session_state["uploaded_path"]),
+                fixel_map=st.session_state["fixel_map"],
+                point_filter=selections,
+                flipped_positions=sorted(flips),
+                **(st.session_state.get("fit_options") or {}))
     except Exception as exc:
-        st.error("Could not display the generated results.")
-        st.exception(exc)
+        st.error(f"**The refit did not run.** {exc}", icon=":material/error:")
+        with st.expander("Technical details (for debugging)"):
+            st.code(traceback.format_exc(), language=None)
+        return
+    store_run(summary)
+    st.session_state["open_tab"] = "Data points"
+    st.rerun()
 
-else:
-    st.info("Run a fit to display results.")
+
+# ----------------------------------------------------------------- results ---
+
+def make_pdf(summary):
+    figs = [{"title": PLOT_INFO.get(item.get("title"), (item.get("title", ""),))[0],
+             "fig_json": json.dumps(styled_figure(item, i))}
+            for i, item in enumerate(summary.get("plotly_figs") or [])]
+    run_dir = Path(st.session_state["run_dir"])
+    return build_report_pdf(summary, figs, run_dir, summary.get("run_id", "pysvorbit"),
+                            point_tables=summary.get("point_tables"))
+
+
+def render_results(summary):
+    stats = summary.get("stats") or {}
+    run_dir = Path(st.session_state["run_dir"])
+    figs = summary.get("plotly_figs") or []
+
+    signature = style_signature(figs)
+    if st.session_state.get("pdf_signature") != signature:
+        st.session_state["pdf_signature"] = signature
+        st.session_state.pop("pdf_bytes", None)
+
+    show_html('<p class="pysv-eyebrow">Fit results</p>')
+    st.markdown(f"## {stats.get('name') or 'Your binary star'}")
+    badges = []
+    if stats.get("fit_method"):
+        badges.append(":blue-badge[Bounded fit]" if stats["fit_method"] == "bounded"
+                      else ":blue-badge[Levenberg–Marquardt fit]")
+    if stats.get("npos"):
+        text = "Position angles as given"
+        if stats.get("precessed"):
+            text = "Position angles precessed to J2000.0"
+            if stats.get("precession_range"):
+                low, high = stats["precession_range"]
+                text += f" ({low:.3f}° to {high:.3f}°)"
+        badges.append(f":gray-badge[{text}]")
+    badges.append(f":gray-badge[Run {str(summary.get('run_id', '')).removeprefix('pysvorbit_')}]")
+    st.markdown(" ".join(badges))
+
+    with st.container(horizontal=True, gap="small"):
+        output_csv = summary.get("output_csv")
+        csv_path = run_dir / output_csv if output_csv else None
+        if "pdf_bytes" in st.session_state:
+            st.download_button("Download the PDF report", st.session_state["pdf_bytes"],
+                               file_name=f"{summary.get('run_id', 'pysvorbit')}_report.pdf",
+                               mime="application/pdf", type="primary", icon=":material/download:")
+        elif st.button("PDF report", type="primary", icon=":material/picture_as_pdf:",
+                       help="Prepare the report; then download it"):
+            try:
+                with st.spinner("Preparing the PDF report…"):
+                    st.session_state["pdf_bytes"] = make_pdf(summary)
+                st.rerun()
+            except Exception:
+                st.error("Sorry, the PDF report could not be made.")
+                st.code(traceback.format_exc(), language=None)
+        if csv_path and csv_path.exists():
+            st.download_button("Results (CSV)", csv_path.read_bytes(), file_name=csv_path.name,
+                               icon=":material/table:")
+        if st.button("New fit", icon=":material/add:"):
+            clear_run()
+            st.rerun()
+
+    npos, nrv1, nrv2 = (int(stats.get(k, 0) or 0) for k in ("npos", "nrv1", "nrv2"))
+    metrics = st.columns(4)
+    metrics[0].metric("Positions", npos, border=True)
+    metrics[1].metric("Velocities", f"{nrv1} + {nrv2}", border=True,
+                      help="Radial velocities of the primary + the secondary")
+    metrics[2].metric("Total χ²", f"{stats.get('chi2', 0) or 0:.4g}", border=True,
+                      help="How far the fit is from the data, in units of the quoted errors")
+    parallax = stats.get("parallax") or 0
+    metrics[3].metric("Parallax in the file", f"{parallax:.4g} mas" if parallax else "not given",
+                      border=True)
+
+    balance = stats.get("balance")
+    if balance:
+        st.warning(
+            f"**The two kinds of data disagree with their errors.** χ²/N is "
+            f"{balance['astrometry']:.2f} for the astrometry ({balance['n_astrometry']} residuals) "
+            f"and {balance['velocities']:.2f} for the velocities ({balance['n_velocities']}), so "
+            "their relative weights in this fit may be wrong. Check the errors; if they cannot be "
+            "improved, scale the errors of one kind until its χ²/N is close to 1, and fit again.",
+            icon=":material/warning:")
+
+    tab_names = ["Overview", "Plots", "Data points"]
+    opening = st.session_state.pop("open_tab", None)
+    overview, plots, data = st.tabs(tab_names, default=opening if opening in tab_names else None)
+    with overview:
+        render_overview(summary)
+    with plots:
+        render_plots(summary)
+    with data:
+        render_data_points(summary)
+
+
+def footer():
+    st.divider()
+    show_html(
+        '<div class="pysv-footer"><p>Python implementation of Tokovinin’s original OrbitX code. '
+        "This version, enhanced by <b>Prof. Mashhoor Al-Wardat</b> and <b>Dr. Mohammed Hussin "
+        "Talafha</b>, analyses the orbits of visual binaries (VB) using data from the 4th Catalogue "
+        "of Interferometric Measurements or the SOAR telescope, spectroscopic binaries (SB) using "
+        "SB9 catalogue data, or any binary system with both interferometric and spectroscopic "
+        f'measurements.</p><p><a href="{REPO_URL}" target="_blank">Source code</a> · '
+        f'<a href="{REPO_URL}/issues" target="_blank">Report a problem</a></p></div>')
+
+
+def main():
+    st.set_page_config(
+        page_title="PySVOrbit · Binary-star orbit fitting",
+        page_icon=str(ICON) if ICON.exists() else None,
+        layout="wide",
+        initial_sidebar_state="expanded",
+        menu_items={
+            "Get help": f"{REPO_URL}#readme",
+            "Report a bug": f"{REPO_URL}/issues",
+            "About": "**PySVOrbit** fits the orbits of visual and spectroscopic binary stars. "
+                     f"Source code and documentation: {REPO_URL}",
+        },
+    )
+    show_html(CSS)
+    banner()
+    settings = sidebar_settings()
+    if settings["run"]:
+        run_new_fit(settings)
+    if st.session_state.get("fit_error"):
+        render_fit_error(st.session_state["fit_error"])
+    if st.session_state.get("summary") and st.session_state.get("run_dir"):
+        try:
+            render_results(st.session_state["summary"])
+        except Exception:
+            st.error("Could not display the results of this fit.")
+            st.code(traceback.format_exc(), language=None)
+    else:
+        render_welcome()
+    footer()
+
+
+main()

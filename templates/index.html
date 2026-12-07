@@ -1,74 +1,119 @@
 {% extends "base.html" %}
-{% block title %}Orbit Fitting{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}Fit a binary-star orbit{% endblock %}
 
 {% block content %}
-<div class="hero">
-  <h1>Binary-Star Orbit Fitting</h1>
-  <div class="subtitle">
-    This tool works out how two stars orbit each other from your observations —
-    and, if you provide a parallax, how much each star weighs. New to this? Start
-    with the example file below and the glossary in step 2.
+<section class="page-head">
+  <div>
+    <p class="eyebrow">New fit</p>
+    <h1>Fit a binary-star orbit</h1>
+    <p class="lead">
+      Fit positions on the sky (visual or interferometric astrometry), radial velocities, or both
+      together. You get the orbital elements with their uncertainties and interactive plots and,
+      when both kinds of data are present, the masses and orbital parallax.
+    </p>
   </div>
-</div>
+</section>
 
-<div class="grid grid-2">
-  <div class="card">
-    <h2><span class="step-num" style="display:inline-flex;vertical-align:middle;margin-right:8px;">1</span>Upload your
-      data</h2>
-    <div class="spacer"></div>
-    <div class="subtitle">
-      Accepted formats: <code>.inp</code> (classic orbit-element format) or <code>.csv</code>/<code>.txt</code>
-      (comma-separated, with an instrument/source label on each row). Your file can include
-      astrometric (visual/interferometric) measurements, radial velocities, or both.
-    </div>
-    <div class="spacer"></div>
-    <!-- <div class="callout">
-        🎓 First time here? <a class="term" href="{{ url_for('static', filename='examples/example_visual_binary.inp') }}" download>
-        Download a ready-made example file</a> — a synthetic (made-up) binary star with both
-        astrometry and radial velocities, so you can see how the tool works before using your own data.
-      </div> -->
+<div class="layout">
+  <form id="fitForm" class="stack" method="POST" action="{{ url_for('run') }}" enctype="multipart/form-data" data-busy="Fitting the orbit…">
 
-    <div class="spacer"></div>
-    <!-- <form method="POST" action="{{ url_for('run') }}" enctype="multipart/form-data">
-        <input type="file" name="datafile" accept=".inp,.csv,.txt" required />
-
-        <div class="spacer"></div>
-        <h2><span class="step-num" style="display:inline-flex;vertical-align:middle;margin-right:8px;">2</span>Choose
-          what to fit</h2>
-        <div class="subtitle">
-          Each orbital element below can be <b>fit</b> (checked — the tool solves for its best
-          value) or <b>fixed</b> (unchecked — kept at the value from your file). Tip: if your
-          file has <b>no radial velocities</b>, fix <code>K1</code>, <code>K2</code> and
-          <code>V0</code>, since there's nothing to constrain them.
+    <section class="card" aria-labelledby="step1">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">1</span>
+        <div>
+          <h2 id="step1">Choose your data</h2>
+          <p>Try one of the built-in datasets, or upload your own file.</p>
         </div>
-        <div class="spacer"></div>
+      </div>
 
-        <div class="param-wrap">
-          {% for nm in elnames %}
-          <label class="chk" title="{{ glossary.get(nm, '') }}">
-            <input type="checkbox" name="fit_{{ nm }}" {% if defaults[nm]==1 %}checked{% endif %} />
-            <div style="font-weight:800">{{ nm }}</div>
-            <div style="font-size:11px;color:var(--muted);">{{ short_labels.get(nm, '') }}</div>
-          </label>
+      <div class="segmented" role="radiogroup" aria-label="Source of the data">
+        <label><input type="radio" name="input_mode" value="sample" checked><span>{{ icon("database") }}Sample dataset</span></label>
+        <label><input type="radio" name="input_mode" value="upload"><span>{{ icon("upload") }}Upload a file</span></label>
+      </div>
+
+      <div data-mode-panel="sample">
+        <label class="field-label" for="sample_file">Sample dataset</label>
+        <select class="select" id="sample_file" name="sample_file">
+          {% for key, label in sample_labels.items() %}
+          <option value="{{ key }}">{{ label }}</option>
           {% endfor %}
-        </div>
+        </select>
+        <p class="hint">The synthetic example is a made-up binary with positions, velocities and known
+          answers: a good first try.</p>
+      </div>
 
-        <div class="spacer"></div>
-        <details class="glossary">
-          <summary>❔ What do P, T, e, a… mean?</summary>
-          <div class="glossary-body">
-            <table>
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Name</th>
-                  <th>Meaning</th>
-                </tr>
-              </thead>
+      <div data-mode-panel="upload">
+        <input class="file-input" id="datafile" type="file" name="datafile" accept=".inp,.csv,.txt" aria-describedby="file-help">
+        <label class="dropzone" for="datafile">
+          {{ icon("upload", 26) }}
+          <span class="dz-title">Choose a file, or drag it here</span>
+          <span class="dz-hint" id="file-help">.inp, .csv or .txt</span>
+          <span class="dz-file" data-file-name aria-live="polite"></span>
+        </label>
+        <p class="field-error" data-file-error hidden role="alert">Choose a file to upload, or switch to a sample dataset.</p>
+        <details class="disclosure" style="margin-top:12px">
+          <summary>{{ icon("help") }}What should the file look like?</summary>
+          <div class="disclosure-body">
+            <p>
+              <b>.inp</b> is the classic orbit format: a few header lines (<code>Object</code>,
+              <code>RA</code>, <code>Dec</code>, <code>Parallax</code>), the starting orbital elements,
+              then the observations. <b>.csv</b> and <b>.txt</b> files are comma-separated, with an
+              instrument or source label on each row.
+            </p>
+            <p>
+              A file may hold positions (epoch, position angle, separation, error), radial velocities,
+              or both.
+              <a href="{{ url_for('static', filename='examples/example_visual_binary.inp') }}" download>Download the example file</a>
+              to see the layout.
+            </p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="step2">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">2</span>
+        <div>
+          <h2 id="step2">Choose what to fit</h2>
+          <p>Ticked elements are fitted. Unticked ones stay fixed at the value in your file.</p>
+        </div>
+      </div>
+
+      <div class="chip-grid">
+        {% for nm in elnames %}
+        <label class="chip" title="{{ glossary.get(nm, '') }}">
+          <input type="checkbox" name="fit_{{ nm }}" {% if defaults[nm] == 1 %}checked{% endif %}>
+          <span class="chip-body">
+            <span class="chip-top">
+              <span class="chip-sym">{{ element_symbol(nm) }}</span>
+              <span class="chip-box">{{ icon("check", 12) }}</span>
+            </span>
+            <span class="chip-name">{{ short_labels.get(nm, '') }}</span>
+            <span class="chip-state"><span class="on">Fit</span><span class="off">Fixed</span></span>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+      <p class="field-error" data-chip-error hidden role="alert">Tick at least one element to fit.</p>
+
+      <div class="callout" style="margin-top:14px">
+        {{ icon("info", 18) }}
+        <div>If your file has <b>no radial velocities</b>, untick K<sub>1</sub>, K<sub>2</sub> and
+          V<sub>0</sub>: there is nothing to measure them with.</div>
+      </div>
+
+      <details class="disclosure" style="margin-top:12px">
+        <summary>{{ icon("help") }}What do P, T, e, a… mean?</summary>
+        <div class="disclosure-body">
+          <div class="table-wrap">
+            <table class="table glossary-table">
+              <thead><tr><th>Symbol</th><th>Name</th><th>Meaning</th></tr></thead>
               <tbody>
                 {% for nm in elnames %}
                 <tr>
-                  <td><b>{{ nm }}</b></td>
+                  <td><span class="sym">{{ element_symbol(nm) }}</span></td>
                   <td>{{ full_names.get(nm, '') }}</td>
                   <td>{{ glossary.get(nm, '') }}</td>
                 </tr>
@@ -76,165 +121,108 @@
               </tbody>
             </table>
           </div>
-        </details>
-
-        <div class="spacer"></div>
-        <button class="btn primary" type="submit">▶ Run Fit</button>
-      </form> -->
-    <form method="POST" action="{{ url_for('run') }}" enctype="multipart/form-data">
-
-      <div class="callout">
-        🎓 First time here? Choose one of the built-in sample datasets below,
-        or upload your own data file.
-      </div>
-
-      <div class="spacer"></div>
-
-      <div>
-        <label style="font-weight:800; display:block; margin-bottom:8px;">
-          Input data
-        </label>
-
-        <label style="display:block; margin-bottom:8px;">
-          <input type="radio" name="input_mode" value="sample" checked>
-          Use a sample dataset
-        </label>
-
-        <select name="sample_file" style="width:100%; padding:10px; margin-bottom:12px;">
-          <option value="synthetic">Synthetic Example</option>
-          <option value="gl765">GL 765</option>
-          <option value="hd_new">HD New</option>
-          <option value="hip12780">HIP 12780 – FIN379 – Parallax 1</option>
-          <option value="hip51360">HIP 51360</option>
-          <option value="hip53206">HIP 53206</option>
-          <option value="hip72217_p1">HIP 72217 – Parallax 1</option>
-          <option value="hip72217_p2">HIP 72217 – Parallax 2</option>
-        </select>
-
-        <label style="display:block;">
-          <input type="radio" name="input_mode" value="upload">
-          Upload your own file
-        </label>
-
-        <div class="spacer"></div>
-
-        <input type="file" name="datafile" accept=".inp,.csv,.txt" />
-      </div>
-
-      <div class="spacer"></div>
-
-      <h2>
-        <span class="step-num" style="display:inline-flex;vertical-align:middle;margin-right:8px;">2</span>
-        Choose what to fit
-      </h2>
-
-      <div class="subtitle">
-        Each orbital element below can be <b>fit</b> (checked — the tool solves for its best
-        value) or <b>fixed</b> (unchecked — kept at the value from your file). Tip: if your
-        file has <b>no radial velocities</b>, fix <code>K1</code>, <code>K2</code> and
-        <code>V0</code>, since there's nothing to constrain them.
-      </div>
-
-      <div class="spacer"></div>
-
-      <div class="param-wrap">
-        {% for nm in elnames %}
-        <label class="chk" title="{{ glossary.get(nm, '') }}">
-          <input type="checkbox" name="fit_{{ nm }}" {% if defaults[nm]==1 %}checked{% endif %} />
-          <div style="font-weight:800">{{ nm }}</div>
-          <div style="font-size:11px;color:var(--muted);">{{ short_labels.get(nm, '') }}</div>
-        </label>
-        {% endfor %}
-      </div>
-
-      <div class="spacer"></div>
-
-      <div>
-        <label style="font-weight:800; display:block; margin-bottom:8px;">Fitting method</label>
-        <label style="display:block; margin-bottom:6px;" title="SciPy trust-region-reflective fit with physical limits">
-          <input type="radio" name="fit_method" value="bounded" checked>
-          Bounded (recommended): keeps 0 ≤ e &lt; 1, 0° ≤ i ≤ 180°, P, a &gt; 0 and K1, K2 ≥ 0
-          throughout the fit
-        </label>
-        <label style="display:block;" title="SciPy Levenberg–Marquardt fit, as in version 1.0">
-          <input type="radio" name="fit_method" value="lm">
-          Levenberg–Marquardt (no limits; as in version 1.0)
-        </label>
-      </div>
-
-      <div class="spacer"></div>
-
-      <div>
-        <label style="font-weight:800; display:block; margin-bottom:8px;">Position angles</label>
-        <label style="display:block; margin-bottom:6px;">
-          <input type="radio" name="precess" value="file" checked>
-          Precess to J2000.0 (needs RA and Dec in the file; skipped if the file says
-          <code>Precess: no</code>)
-        </label>
-        <label style="display:block;">
-          <input type="radio" name="precess" value="no">
-          Use them as given (already referred to J2000.0)
-        </label>
-      </div>
-
-      <div class="spacer"></div>
-
-      <details class="glossary">
-        <summary>❔ What do P, T, e, a… mean?</summary>
-        <div class="glossary-body">
-          <table>
-            <thead>
-              <tr>
-                <th>Symbol</th>
-                <th>Name</th>
-                <th>Meaning</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for nm in elnames %}
-              <tr>
-                <td><b>{{ nm }}</b></td>
-                <td>{{ full_names.get(nm, '') }}</td>
-                <td>{{ glossary.get(nm, '') }}</td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
         </div>
       </details>
+    </section>
 
-      <div class="spacer"></div>
-
-      <button class="btn primary" type="submit">▶ Run Fit</button>
-
-    </form>
-  </div>
-
-  <div class="card">
-    <h2>What you'll get</h2>
-    <div class="spacer"></div>
-    <ul class="subtitle">
-      <li>The best-fit orbital elements, each with an uncertainty (± error)</li>
-      <li>Interactive orbit and radial-velocity plots, plus residuals (how far the fit misses each point)</li>
-      <li>With both velocity curves and astrometry: the orbital parallax, distance and masses
-        measured by the fit itself, with uncertainties</li>
-      <li>If a parallax is given: the stars' physical masses, in solar masses</li>
-      <li>A downloadable results file (<code>*_output.csv</code>) and a PDF report</li>
-    </ul>
-    <div class="spacer"></div>
-    <details class="glossary">
-      <summary>❔ What is a "fit", exactly?</summary>
-      <div class="glossary-body subtitle">
-        The tool starts from the values in your file and adjusts the checked
-        ("free") parameters, step by step, until the predicted orbit matches
-        your observations as closely as possible — this is called
-        <b>least-squares fitting</b>. The reported <b>error</b> on each
-        parameter reflects how tightly your data pins that value down: a
-        small error means the data strongly constrains it, a large one means
-        it's only loosely determined (often because of too few or unevenly
-        spaced observations).
+    <section class="card" aria-labelledby="step3">
+      <div class="step-head">
+        <span class="step-num" aria-hidden="true">3</span>
+        <div>
+          <h2 id="step3">Options</h2>
+          <p>The defaults suit most data.</p>
+        </div>
       </div>
-    </details>
-  </div>
+
+      <fieldset class="choice-group">
+        <legend>Fitting method</legend>
+        <div class="choice-cards">
+          <label class="choice">
+            <input type="radio" name="fit_method" value="bounded" checked>
+            <span class="choice-body">
+              <span class="choice-dot" aria-hidden="true"></span>
+              <span>
+                <span class="choice-title">Bounded <span class="badge badge-accent">Recommended</span></span>
+                <span class="choice-desc">Keeps 0 ≤ e &lt; 1, 0° ≤ i ≤ 180°, P, a &gt; 0 and K<sub>1</sub>, K<sub>2</sub> ≥ 0 throughout the fit.</span>
+              </span>
+            </span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="fit_method" value="lm">
+            <span class="choice-body">
+              <span class="choice-dot" aria-hidden="true"></span>
+              <span>
+                <span class="choice-title">Levenberg–Marquardt</span>
+                <span class="choice-desc">No limits on the elements, as in version 1.0.</span>
+              </span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset class="choice-group">
+        <legend>Position angles</legend>
+        <div class="choice-cards">
+          <label class="choice">
+            <input type="radio" name="precess" value="file" checked>
+            <span class="choice-body">
+              <span class="choice-dot" aria-hidden="true"></span>
+              <span>
+                <span class="choice-title">Precess to J2000.0</span>
+                <span class="choice-desc">Needs RA and Dec in the file. Skipped if the file says <code>Precess: no</code>.</span>
+              </span>
+            </span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="precess" value="no">
+            <span class="choice-body">
+              <span class="choice-dot" aria-hidden="true"></span>
+              <span>
+                <span class="choice-title">Use them as given</span>
+                <span class="choice-desc">For angles already referred to J2000.0.</span>
+              </span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+    </section>
+
+    <div class="submit-bar">
+      <button class="btn btn-primary btn-lg" type="submit">{{ icon("play", 16) }}Run fit</button>
+      <span class="muted small">Most fits take a few seconds.</span>
+    </div>
+  </form>
+
+  <aside class="stack" aria-label="About the results">
+    <section class="card">
+      <h2>What you will get</h2>
+      <ul class="feature-list" style="margin-top:14px">
+        <li>{{ icon("check") }}<span>The best-fit orbital elements, each with its uncertainty (± 1σ).</span></li>
+        <li>{{ icon("check") }}<span>Interactive orbit and velocity plots, with the residuals: how far the fit misses each point.</span></li>
+        <li>{{ icon("check") }}<span>With velocities of both stars and astrometry: the masses, orbital parallax and distance measured by the fit itself.</span></li>
+        <li>{{ icon("check") }}<span>With a parallax in the file: the masses of the two stars in solar masses.</span></li>
+        <li>{{ icon("check") }}<span>A results file (<code>*_output.csv</code>) and a PDF report to download.</span></li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>New to orbit fitting?</h2>
+      <details class="disclosure" style="margin-top:14px">
+        <summary>{{ icon("help") }}What is a “fit”, exactly?</summary>
+        <div class="disclosure-body">
+          <p>
+            The tool starts from the elements in your file and adjusts the ticked ones, step by step,
+            until the predicted orbit matches your observations as closely as possible. This is called
+            <b>least-squares fitting</b>.
+          </p>
+          <p>
+            The <b>error</b> on each element shows how tightly the data pin it down. A small error means
+            the data constrain it well; a large one means it is only loosely determined, often because
+            there are few observations or they are unevenly spread around the orbit.
+          </p>
+        </div>
+      </details>
+    </section>
+  </aside>
 </div>
 {% endblock %}

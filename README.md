@@ -76,8 +76,21 @@ but `pyproject.toml` is the package metadata used by `pip install .`.
 python app.py
 ```
 
-Then open <http://127.0.0.1:8000> and upload an input file. Two examples
-are bundled in `static/examples/`:
+Then open <http://127.0.0.1:8000>, choose one of the sample datasets or
+upload your own file, tick the elements to fit and press **Run fit**. The
+results page has three tabs: an overview (elements, fit quality, masses), the
+interactive plots, and the data points, where observations can be left out or
+flipped by 180° before fitting again. The pages follow the light or dark
+setting of your device; the button at the top right switches between them.
+
+The same interface is available in Streamlit, with the settings in the
+sidebar:
+
+```bash
+streamlit run streamlit_app.py
+```
+
+The sample datasets are in `static/examples/`; two of them are:
 
 | File | Description |
 | --- | --- |
@@ -167,20 +180,21 @@ records which choice was made.
 
 ## Notes on orbital fitting
 
-- **Excluding individual data points**: the results page lists every
-  position/RV1/RV2 observation with a checkbox (rows more than 3× the
-  fit's typical residual are highlighted). Uncheck any points and click
-  "Refit with selected points" to re-run the fit on just the remaining
-  ones — no need to edit and re-upload the file. Excluded points stay
+- **Excluding individual data points**: the **Data points** tab of the
+  results lists every position/RV1/RV2 observation with a tick box (rows
+  more than 3× the fit's typical residual are marked). Untick any points and
+  press "Refit with the selected points" to re-run the fit on just the
+  remaining ones — no need to edit and re-upload the file. Excluded points stay
   visible (struck through) so they can be brought back later. If
   excluding points removes every observation from one instrument in a
   multi-instrument CSV, that instrument's `dV0` zero-point offset
   parameter is automatically dropped too.
-- **Flipping a position by 180°**: in either web interface, use the
-  **Flip 180°** button beside a position to reverse its position angle and
-  refit. Select **Undo flip** to restore the original angle. The choice is
-  retained on subsequent refits, including for excluded observations; the
-  uploaded input file is not changed.
+- **Flipping a position by 180°**: in the Flask interface, the
+  **Flip 180°** button beside a position reverses its position angle and
+  refits; **Undo flip** restores the original angle. In the Streamlit
+  interface, tick **Flip 180°** in the table of positions and refit. The
+  choice is retained on subsequent refits, including for excluded
+  observations; the uploaded input file is not changed.
 - **Solving derived quantities from any known value**: parallax,
   distance, physical semi-major axis (AU), total mass, M1, and M2 are all
   linked by the same physics (parallax ↔ distance ↔ a(AU) ↔ M_total ↔
@@ -220,8 +234,9 @@ records which choice was made.
   velocities and a few astrometric points each constrain the elements they
   are sensitive to, in proportion to their number and precision. This is
   right only if both kinds of error are realistic. The fit reports χ²/N for
-  each kind of data and prints a note when the astrometry and the velocities
-  differ by more than a factor of 4; scale the errors of one kind until its
+  each kind of data and prints a note (shown on the results page too) when
+  the astrometry and the velocities differ by more than a factor of 4; scale
+  the errors of one kind until its
   χ²/N is close to 1, then fit again. Elements that only the sparse data
   constrain (for example a, Ω and i with poor astrometry) keep
   correspondingly large uncertainties.

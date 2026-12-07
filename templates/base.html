@@ -1,296 +1,80 @@
-<!doctype html>
-<html lang="en">
+{% from "_icons.html" import icon, logo %}<!doctype html>
+<html lang="en-GB">
 <head>
-  <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>{% block title %}Orbit Analysis{% endblock %}</title>
-
-  <!-- Plotly, self-hosted (not a CDN) so plots still work on networks that
-       block third-party scripts, e.g. some campus/lab networks -->
-  <script src="{{ url_for('static', filename='vendor/plotly-2.30.0.min.js') }}"></script>
-
-  <style>
-    :root{
-      --bg:#0b0c0f; --panel:#12141a; --panel2:#0f1116;
-      --text:#e9ecf1; --muted:#a7b0c0; --border:rgba(255,255,255,.09);
-      --shadow:0 10px 30px rgba(0,0,0,.35);
-      --accent:#7c5cff; --accent2:#2dd4bf; --danger:#ff4d4d;
-      --radius:16px; --pad:18px; --max:1100px;
-      --mono:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono","Courier New", monospace;
-      --sans:ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
-    }
-    @media (prefers-color-scheme: light){
-      :root{ --bg:#f6f7fb; --panel:#fff; --panel2:#fbfbfe; --text:#131722;
-        --muted:#5a6578; --border:rgba(10,12,16,.12); --shadow:0 10px 30px rgba(10,12,16,.08); }
-    }
-    *{ box-sizing:border-box; }
-    body{
-      margin:0; font-family:var(--sans); color:var(--text); line-height:1.45;
-      background: radial-gradient(1200px 700px at 20% -10%, rgba(124,92,255,.25), transparent 60%),
-                  radial-gradient(900px 600px at 110% 10%, rgba(45,212,191,.18), transparent 55%),
-                  var(--bg);
-    }
-    .container{ max-width:var(--max); margin:0 auto; padding:22px; }
-    .nav{
-      position:sticky; top:0; z-index:50;
-      backdrop-filter: blur(10px);
-      background: color-mix(in srgb, var(--bg) 70%, transparent);
-      border-bottom:1px solid var(--border);
-    }
-    .nav-inner{
-      max-width:var(--max); margin:0 auto; padding:14px 22px;
-      display:flex; align-items:center; justify-content:space-between; gap:12px;
-    }
-    .brand{ display:flex; align-items:center; gap:10px; font-weight:800; letter-spacing:.2px; flex-wrap:wrap; }
-    .badge{ font-size:12px; padding:4px 10px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
-    .hero{ padding:18px 0 10px; display:flex; flex-direction:column; gap:10px; }
-    h1,h2,h3{ margin:0; }
-    .subtitle{ color:var(--muted); max-width:70ch; }
-    .grid{ display:grid; gap:14px; }
-    .grid-2{ grid-template-columns:1fr 1fr; }
-    @media (max-width: 900px){ .grid-2{ grid-template-columns:1fr; } }
-    .plot-container{ width:100%; height:520px; }
-    .card{
-      background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 96%, transparent), var(--panel2));
-      border:1px solid var(--border); border-radius:var(--radius);
-      box-shadow:var(--shadow); padding:var(--pad);
-    }
-    .row{ display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-    /* ================================
-    Parameter selector: row layout
-    (use in index.html as <div class="param-wrap">...</div>)
-    ================================ */
-    .param-wrap{
-      display:flex;
-      flex-wrap:wrap;        /* makes it 1–2 rows automatically */
-      gap:10px 12px;
-      align-items:center;
-    }
-    .param-wrap label.chk{
-      flex: 0 0 auto;        /* prevent stretching */
-    }
-    .btn{
-      appearance:none; border:1px solid var(--border);
-      background: color-mix(in srgb, var(--panel) 75%, transparent);
-      color:var(--text); padding:10px 14px; border-radius:12px;
-      cursor:pointer; font-weight:700; text-decoration:none;
-      display:inline-flex; align-items:center; gap:8px;
-    }
-    .btn.primary{
-      background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent2) 55%, var(--accent)));
-      border-color:transparent; color:white;
-    }
-    .btn.danger{
-      background: color-mix(in srgb, var(--danger) 18%, transparent);
-      border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
-    }
-    .flash{
-      border-radius:14px; padding:12px 14px; border:1px solid var(--border);
-      background: color-mix(in srgb, var(--panel) 80%, transparent); margin-bottom:12px;
-    }
-    .flash.error{ border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
-                  background: color-mix(in srgb, var(--danger) 15%, transparent); }
-    .flash.info{ border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-                 background: color-mix(in srgb, var(--accent) 12%, transparent); }
-
-    table{
-      width:100%; border-collapse:collapse; border-radius:14px;
-      border:1px solid var(--border); overflow:hidden;
-      background: color-mix(in srgb, var(--panel) 85%, transparent);
-    }
-    th,td{ padding:10px 12px; border-bottom:1px solid var(--border); font-size:14px; }
-    th{ text-align:left; background: color-mix(in srgb, var(--panel) 95%, transparent); color:var(--muted); font-weight:800; }
-    tr:nth-child(even) td{ background: color-mix(in srgb, var(--panel2) 70%, transparent); }
-    td.num{ font-family:var(--mono); }
-    code{ font-family:var(--mono); color: color-mix(in srgb, var(--accent) 60%, var(--text)); }
-    .footer{ color:var(--muted); font-size:12px; padding:24px 0 10px; }
-
-    /* ---- Student-friendly helpers: steps, glossary, term tooltips, pills ---- */
-    .steps{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
-    .steps li{ display:flex; gap:12px; align-items:flex-start; }
-    .step-num{
-      flex:0 0 auto; width:26px; height:26px; border-radius:50%;
-      background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent2) 55%, var(--accent)));
-      color:#fff; font-weight:800; font-size:13px;
-      display:flex; align-items:center; justify-content:center;
-    }
-    .step-body{ padding-top:2px; }
-    .step-body b{ display:block; }
-
-    .term{ border-bottom:1px dotted var(--muted); cursor:help; text-decoration:none; color:inherit; }
-
-    details.glossary{
-      border:1px solid var(--border); border-radius:14px;
-      background: color-mix(in srgb, var(--panel) 80%, transparent);
-      padding:2px 14px;
-    }
-    details.glossary summary{
-      cursor:pointer; padding:10px 0; font-weight:800;
-      display:flex; align-items:center; gap:8px; list-style:none;
-    }
-    details.glossary summary::-webkit-details-marker{ display:none; }
-    details.glossary summary::before{ content:"▸"; color:var(--muted); transition:transform .15s; }
-    details.glossary[open] summary::before{ transform:rotate(90deg); }
-    details.glossary .glossary-body{ padding:0 0 12px; }
-    details.glossary table{ margin-top:6px; }
-
-    .pill{
-      display:inline-flex; align-items:center; gap:6px;
-      font-size:12px; font-weight:800; padding:4px 10px; border-radius:999px;
-      border:1px solid var(--border);
-    }
-    .pill.good{ color:#0a8f5b; border-color: color-mix(in srgb, #0a8f5b 45%, var(--border));
-                background: color-mix(in srgb, #0a8f5b 14%, transparent); }
-    .pill.warn{ color:#b8860b; border-color: color-mix(in srgb, #b8860b 45%, var(--border));
-                background: color-mix(in srgb, #b8860b 14%, transparent); }
-    .pill.info{ color: color-mix(in srgb, var(--accent) 70%, var(--text));
-                border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-                background: color-mix(in srgb, var(--accent) 12%, transparent); }
-
-    .callout{
-      border:1px solid var(--border); border-left:4px solid var(--accent);
-      border-radius:10px; padding:10px 14px; background: color-mix(in srgb, var(--accent) 8%, transparent);
-      font-size:14px;
-    }
-    .checklist{ margin:6px 0 0; padding-left:20px; }
-    .checklist li{ margin:4px 0; }
-    .spacer{ height:10px; }
-
-    /* ---- Scrollable point-selection tables (results page) ---- */
-    .scroll-table{ max-height:360px; overflow-y:auto; border-radius:14px; }
-    .scroll-table table{ border-radius:0; }
-    .scroll-table thead th{ position:sticky; top:0; z-index:1; }
-    tr.outlier td{ color: color-mix(in srgb, var(--danger) 75%, var(--text)); }
-    tr.excluded td{ opacity:.45; text-decoration:line-through; }
-    tr.excluded.outlier td{ color:var(--muted); }
-    td.chk-col{ width:36px; text-align:center; }
-
-    /* ---- Plot modal (click plot to enlarge) ---- */
-    .modal{
-      display:none;
-      position:fixed;
-      inset:0;
-      z-index:9999;
-      background:rgba(0,0,0,.85);
-      align-items:center;
-      justify-content:center;
-      padding:28px;
-    }
-    .modal.open{ display:flex; }
-    .modal-inner{
-      width:min(1200px, 98vw);
-      height:min(820px, 92vh);
-      background: color-mix(in srgb, var(--panel) 92%, transparent);
-      border:1px solid var(--border);
-      border-radius:16px;
-      box-shadow:0 20px 70px rgba(0,0,0,.6);
-      padding:10px;
-      position:relative;
-    }
-    .modal-close{
-      position:absolute; right:10px; top:10px;
-      border:1px solid var(--border);
-      background: color-mix(in srgb, var(--panel) 75%, transparent);
-      color:var(--text);
-      border-radius:12px;
-      padding:8px 10px;
-      cursor:pointer;
-      font-weight:800;
-    }
-    .modal-plot{ width:100%; height:100%; }
-  </style>
-
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Orbit fitting{% endblock %} · PySVOrbit</title>
+  <meta name="description" content="PySVOrbit fits the orbits of visual and spectroscopic binary stars, alone or together, and reports the orbital elements, masses and orbital parallax with their uncertainties.">
+  <meta name="theme-color" content="#0f1d3d">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1d3d'/%3E%3Cellipse cx='16' cy='16' rx='12' ry='8.5' transform='rotate(-25 16 16)' fill='none' stroke='%23ffffff' stroke-width='1.6' opacity='.6'/%3E%3Ccircle cx='8.3' cy='19.6' r='3.3' fill='%23fcd34d'/%3E%3Ccircle cx='20.2' cy='6.8' r='2.1' fill='%2393c5fd'/%3E%3C/svg%3E">
+  <script>
+    /* Apply the saved colour theme before the page is drawn, so it does not flash. */
+    (function () {
+      var root = document.documentElement, pref = "auto";
+      root.classList.add("js");
+      try { pref = localStorage.getItem("pysvorbit-theme") || "auto"; } catch (e) {}
+      if (pref === "light" || pref === "dark") root.setAttribute("data-theme", pref); else pref = "auto";
+      root.setAttribute("data-theme-pref", pref);
+    })();
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v=asset_version) }}">
   {% block head %}{% endblock %}
+  <script src="{{ url_for('static', filename='js/app.js', v=asset_version) }}" defer></script>
 </head>
 
 <body>
-  <div class="nav">
-    <div class="nav-inner">
-      <div class="brand">
-        <span>🛰️ Orbit Analysis for Visual & Spectroscopic Binaries</span>
-        <span class="badge">RV + Visual</span>
-      </div>
-      <div class="row">
-        <a class="btn" href="{{ url_for('index') }}">New Fit</a>
-      </div>
-    </div>
-  </div>
+  <a class="skip-link" href="#main">Skip to the main content</a>
 
-  <div class="container">
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="{{ url_for('index') }}" aria-label="PySVOrbit: start a new fit">
+        {{ logo(32) }}
+        <span class="brand-name">PySVOrbit</span>
+        <span class="brand-tag">Orbits of visual and spectroscopic binary stars</span>
+      </a>
+      <nav class="header-nav" aria-label="Main">
+        <a class="header-link" href="{{ url_for('index') }}">{{ icon("plus") }}<span class="label">New fit</span></a>
+        <a class="header-link" href="https://github.com/mtalafha90/PySVOrbit#readme" target="_blank" rel="noopener">{{ icon("code") }}<span class="label">Documentation</span></a>
+        <button type="button" class="theme-toggle" id="themeToggle" aria-label="Colour theme" title="Colour theme">
+          {{ icon("auto", 18, "i-auto") }}{{ icon("sun", 18, "i-light") }}{{ icon("moon", 18, "i-dark") }}
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap" tabindex="-1">
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% if messages %}
-        {% for cat, msg in messages %}
-          <div class="flash {{cat}}">{{ msg }}</div>
-        {% endfor %}
+        <div class="flashes" role="status">
+          {% for cat, msg in messages %}
+            <div class="callout {{ 'callout-danger' if cat == 'error' else '' }}">
+              {{ icon("alert" if cat == "error" else "info", 18) }}<div>{{ msg }}</div>
+            </div>
+          {% endfor %}
+        </div>
       {% endif %}
     {% endwith %}
 
     {% block content %}{% endblock %}
+  </main>
 
-    <div class="footer">Python Implementation of Tokovinin&rsquo;s original OrbitX code. This version, enhanced by <b>Prof. Mashhoor Al-Wardat</b> and <b>Dr. Mohammed Hussin Talafha</b>, analyzes orbits of visual binaries (VB) using data from the 4th Catalogue of Interferometric Measurements or SOAR telescope, spectroscopic binaries (SB) using SB9 catalogue data, or any binary system with both interferometric and spectroscopic measurements.</div>
-  </div>
-
-  <!-- Plotly modal -->
-  <div id="plotModal" class="modal" onclick="closePlotModal(event)">
-    <div class="modal-inner" onclick="event.stopPropagation()">
-      <button class="modal-close" onclick="forceClosePlotModal()">✕</button>
-      <div id="modalPlot" class="modal-plot"></div>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">{{ logo(22) }}<strong>PySVOrbit</strong>{% if app_version %}<span class="muted">version {{ app_version }}</span>{% endif %}</div>
+      <p>
+        Python implementation of Tokovinin&rsquo;s original OrbitX code. This version, enhanced by
+        <b>Prof. Mashhoor Al-Wardat</b> and <b>Dr. Mohammed Hussin Talafha</b>, analyses the orbits of
+        visual binaries (VB) using data from the 4th Catalogue of Interferometric Measurements or the SOAR
+        telescope, spectroscopic binaries (SB) using SB9 catalogue data, or any binary system with both
+        interferometric and spectroscopic measurements.
+      </p>
+      <p class="footer-links">
+        <a href="https://github.com/mtalafha90/PySVOrbit" target="_blank" rel="noopener">Source code</a>
+        <a href="https://github.com/mtalafha90/PySVOrbit/issues" target="_blank" rel="noopener">Report a problem</a>
+      </p>
     </div>
-  </div>
+  </footer>
 
-<script>
-  function openPlotModal(figObj){
-    const modal = document.getElementById("plotModal");
-    modal.classList.add("open");
-    Plotly.newPlot("modalPlot", figObj.data, figObj.layout, {responsive:true});
-    setTimeout(()=>Plotly.Plots.resize("modalPlot"), 50);
-  }
-  function forceClosePlotModal(){
-    const modal = document.getElementById("plotModal");
-    modal.classList.remove("open");
-    Plotly.purge("modalPlot");
-  }
-  function closePlotModal(e){
-    forceClosePlotModal();
-  }
-  document.addEventListener("keydown", function(e){
-    if(e.key === "Escape") forceClosePlotModal();
-  });
-
-  // ✅ Style controls (markers ONLY)
-  function _markerTraceIndices(divId){
-    const gd = document.getElementById(divId);
-    const idx = [];
-    gd.data.forEach((tr,i)=>{
-      const mode = tr.mode || "";
-      if (mode.includes("markers") && (!tr.meta || tr.meta.marker_editable !== false)) idx.push(i);
-    });
-    return idx;
-  }
-
-  function setMarkerColor(divId, color){
-    const gd = document.getElementById(divId);
-    const idx = _markerTraceIndices(divId);
-    Plotly.restyle(gd, {"marker.color": color}, idx);
-  }
-
-  function setMarkerSize(divId, size){
-    const gd = document.getElementById(divId);
-    const idx = _markerTraceIndices(divId);
-    Plotly.restyle(gd, {"marker.size": parseFloat(size)}, idx);
-  }
-
-  function setMarkerSymbol(divId, sym){
-    const gd = document.getElementById(divId);
-    const idx = _markerTraceIndices(divId);
-    Plotly.restyle(gd, {"marker.symbol": sym}, idx);
-  }
-
-  // Select-all / none for a point-selection table (results page)
-  function setAllChecks(tableId, checked){
-    document.querySelectorAll('#' + tableId + ' input[type=checkbox]').forEach(cb => cb.checked = checked);
-  }
-</script>
-
+  {% block body_end %}{% endblock %}
 </body>
 </html>

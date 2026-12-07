@@ -1,0 +1,43 @@
+# Look of the Streamlit app (streamlit_app.py), matching the Flask web app
+# (static/css/app.css). Visitors can switch between light and dark in the
+# app's settings menu; by default it follows their device.
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+font = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+headingFontWeights = [700, 650, 650, 600, 600, 600]
+baseRadius = "10px"
+showWidgetBorder = true
+showSidebarBorder = true
+chartCategoricalColors = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd"]
+
+[theme.light]
+primaryColor = "#1d4ed8"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f1f5f9"
+textColor = "#0f172a"
+linkColor = "#1d4ed8"
+borderColor = "#e2e8f0"
+codeBackgroundColor = "#eef2f7"
+
+[theme.light.sidebar]
+backgroundColor = "#f4f6fa"
+secondaryBackgroundColor = "#ffffff"
+
+[theme.dark]
+primaryColor = "#2563eb"
+backgroundColor = "#141922"
+secondaryBackgroundColor = "#1e2532"
+textColor = "#e6eaf2"
+linkColor = "#8ab4ff"
+borderColor = "#2a3446"
+codeBackgroundColor = "#1e2532"
+
+[theme.dark.sidebar]
+backgroundColor = "#0f141d"
+secondaryBackgroundColor = "#1a2130"

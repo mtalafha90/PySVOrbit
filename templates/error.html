@@ -1,43 +1,57 @@
 {% extends "base.html" %}
-{% block title %}Error{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}The fit did not run{% endblock %}
 
 {% block content %}
-  <div class="hero">
-    <h1>😕 The fit didn't run</h1>
-    <div class="subtitle">Run ID: <code>{{ run_id }}</code></div>
+<section class="page-head">
+  <div>
+    <p class="eyebrow">Something went wrong</p>
+    <h1>The fit did not run</h1>
+    <p class="lead">The message below says what stopped it. The list underneath covers the usual causes.</p>
   </div>
+</section>
 
-  <div class="card">
-    <div class="callout">{{ error }}</div>
-
-    <div class="spacer"></div>
-    <h2>Common causes to check</h2>
-    <ul class="checklist subtitle">
-      <li>Not enough data points for the number of parameters you checked as "Fit" —
-        try fixing more parameters, or unchecking fewer boxes than you have observations.</li>
-      <li>The metadata lines (<code>Object</code>, <code>RA</code>, <code>Dec</code>,
-        <code>Parallax</code>) aren't formatted the way the file type expects — see the
-        example file on the home page for the exact layout.</li>
-      <li>A data row is missing a column, or uses a comma where a <code>.csv</code> file
-        expects one but an <code>.inp</code> file doesn't (or vice versa).</li>
-      <li>Numbers use a comma as the decimal separator (e.g. <code>12,34</code>) instead
-        of a period (<code>12.34</code>).</li>
-      <li>The file was saved with the wrong extension — make sure it's really
-        <code>.inp</code>, <code>.csv</code>, or <code>.txt</code>.</li>
-    </ul>
-
-    <div class="spacer"></div>
-    <div class="row">
-      <a class="btn primary" href="{{ url_for('index') }}">↩ Try again</a>
-      <a class="btn" href="{{ url_for('static', filename='examples/example_visual_binary.inp') }}" download>⬇ Get the example file</a>
+<div class="layout">
+  <div class="stack">
+    <div class="callout callout-danger" role="alert">
+      {{ icon("alert", 18) }}
+      <div><strong>Error message</strong><br>{{ error }}</div>
     </div>
 
-    <div class="spacer"></div>
-    <details class="glossary">
-      <summary>❔ Technical details (for debugging)</summary>
-      <div class="glossary-body">
-        <pre style="white-space:pre-wrap; background:#111; color:#eee; padding:14px; border-radius:14px; overflow:auto; border:1px solid var(--border);">{{ traceback }}</pre>
+    <section class="card">
+      <h2>Common causes to check</h2>
+      <ul class="plain-list" style="margin-top:12px">
+        <li>Not enough data points for the number of elements ticked as “fit”. Try fixing more
+          elements.</li>
+        <li>The header lines (<code>Object</code>, <code>RA</code>, <code>Dec</code>,
+          <code>Parallax</code>) are not laid out the way the file type expects. Compare with the
+          example file.</li>
+        <li>A data row is missing a column, or uses commas where a <code>.csv</code> file expects
+          them but an <code>.inp</code> file does not (or the other way round).</li>
+        <li>Numbers use a comma as the decimal separator (<code>12,34</code>) instead of a full
+          stop (<code>12.34</code>).</li>
+        <li>The file has the wrong extension: it should really be <code>.inp</code>,
+          <code>.csv</code> or <code>.txt</code>.</li>
+      </ul>
+    </section>
+
+    <details class="disclosure">
+      <summary>{{ icon("code") }}Technical details (for debugging)</summary>
+      <div class="disclosure-body">
+        <p class="small muted" style="margin-bottom:8px">Run <code>{{ run_id }}</code></p>
+        <pre class="trace">{{ traceback }}</pre>
       </div>
     </details>
   </div>
+
+  <aside class="card">
+    <h2>What next?</h2>
+    <p class="muted small" style="margin:6px 0 14px">Fix the file and run the fit again, or compare
+      your file with the example.</p>
+    <div class="stack" style="gap:10px">
+      <a class="btn btn-primary" href="{{ url_for('index') }}">{{ icon("back") }}Try again</a>
+      <a class="btn" href="{{ url_for('static', filename='examples/example_visual_binary.inp') }}" download>{{ icon("download") }}Get the example file</a>
+    </div>
+  </aside>
+</div>
 {% endblock %}

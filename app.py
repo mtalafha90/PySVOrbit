@@ -1,6 +1,8 @@
 import os
+import re
 import uuid
 import shutil
+import hashlib
 import traceback
 import io
 from pathlib import Path
@@ -33,6 +35,8 @@ from reportlab.platypus import (
     PageBreak,
 )
 from werkzeug.utils import secure_filename
+from markupsafe import Markup, escape
+from xml.sax.saxutils import escape as xml_escape
 from plotly.subplots import make_subplots
 
 import matplotlib
@@ -40,6 +44,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import backend  # your original code renamed to backend.py
+import pysvorbit
 
 APP_DIR = Path(__file__).resolve().parent
 RUNS_DIR = APP_DIR / "runs"
@@ -56,6 +61,19 @@ SAMPLE_FILES = {
     "hip72217_p1": "HIP72217_parallax1.inp",
     "hip72217_p2": "HIP72217_parallax2.inp",
 }
+# How the samples are named in the Flask and Streamlit interfaces.
+SAMPLE_LABELS = {
+    "synthetic": "Synthetic example",
+    "gl765": "GL 765",
+    "hd_new": "HD New",
+    "hip12780": "HIP 12780 – FIN 379 – parallax 1",
+    "hip51360": "HIP 51360",
+    "hip53206": "HIP 53206",
+    "hip72217_p1": "HIP 72217 – parallax 1",
+    "hip72217_p2": "HIP 72217 – parallax 2",
+}
+
+
 def allowed_file(filename: str) -> bool:
     return Path(filename).suffix.lower() in ALLOWED_EXTENSIONS
 
@@ -253,17 +271,121 @@ def _as_json(fig):
     return json.dumps(fig, cls=PlotlyJSONEncoder)
 
 
+# Look of the interactive figures. They are built in the light theme with
+# these exact colours; static/js/app.js maps each one to a dark-theme step
+# when the page is dark, and back to these for the PDF report.
+PLOT_INK = "#1e293b"        # fitted orbit, zero lines, the primary star
+PLOT_MUTED = "#64748b"      # initial orbit, observed-to-fitted links, rms lines
+PLOT_SHADE = "#cbd5e1"      # bands over repeated phases
+PLOT_NODES = "#2ca02c"      # line of nodes
+PLOT_APSIDES = "#9467bd"    # line of apsides and periastron
+PLOT_BOX_FILL = "rgba(31,119,180,0.15)"
+PLOT_FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+
+
+# [light, dark] steps for every colour the figures use; the dark steps were
+# checked for contrast and colour-blind separation on PLOT_SURFACES["dark"].
+# static/js/app.js holds the same table (a test keeps the two in step).
+PLOT_COLOUR_PAIRS = [
+    ["#1f77b4", "#4c9be8"],                   # primary star (blue)
+    ["#d62728", "#ef6464"],                   # secondary star (red)
+    ["#2ca02c", "#3daa55"],                   # line of nodes (green)
+    ["#9467bd", "#a385ea"],                   # line of apsides (purple)
+    ["#1e293b", "#e2e8f0"],                   # ink: fitted orbit, zero lines
+    ["#64748b", "#94a3b8"],                   # muted: initial orbit, rms lines
+    ["#cbd5e1", "#475569"],                   # shading of repeated phases
+    ["rgba(31,119,180,0.15)", "rgba(76,155,232,0.22)"],  # box fill
+]
+PLOT_SURFACES = {
+    "light": {"paper": "#ffffff", "text": "#1e293b", "grid": "#e2e8f0", "axis": "#94a3b8",
+              "label": "rgba(255,255,255,0.85)"},
+    "dark": {"paper": "#141922", "text": "#e2e8f0", "grid": "#263042", "axis": "#526079",
+             "label": "rgba(20,25,34,0.85)"},
+}
+_COLOUR_STEPS = {c.replace(" ", "").lower(): pair for pair in PLOT_COLOUR_PAIRS for c in pair}
+
+
+def themed_figure(fig, theme):
+    """A copy of a figure (a dict with data and layout) drawn for the 'light'
+    or 'dark' theme, as static/js/app.js does on the web page."""
+    step = 1 if theme == "dark" else 0
+    surface = PLOT_SURFACES["dark" if step else "light"]
+
+    def colour(value):
+        if isinstance(value, list):
+            return [colour(v) for v in value]
+        if isinstance(value, str):
+            pair = _COLOUR_STEPS.get(value.replace(" ", "").lower())
+            return pair[step] if pair else value
+        return value
+
+    def recolour(obj, *keys):
+        if isinstance(obj, dict):
+            for key in keys:
+                if key in obj:
+                    obj[key] = colour(obj[key])
+
+    f = json.loads(json.dumps({"data": fig.get("data", []), "layout": fig.get("layout", {})}))
+    layout = f["layout"]
+    layout["paper_bgcolor"] = layout["plot_bgcolor"] = surface["paper"]
+    layout["font"] = {**layout.get("font", {}), "color": surface["text"]}
+    for key, axis in layout.items():
+        if re.fullmatch(r"[xy]axis\d*", key) and isinstance(axis, dict):
+            axis.update(gridcolor=surface["grid"], linecolor=surface["axis"],
+                        tickcolor=surface["axis"], zerolinecolor=surface["grid"])
+    for note in layout.get("annotations", []):
+        if note.get("bgcolor"):
+            note["bgcolor"] = surface["label"]
+        recolour(note.get("font"), "color")
+    for shape in layout.get("shapes", []):
+        recolour(shape, "fillcolor")
+        recolour(shape.get("line"), "color")
+    for trace in f["data"]:
+        recolour(trace, "fillcolor")
+        marker = trace.get("marker")
+        recolour(marker, "color")
+        if isinstance(marker, dict):
+            recolour(marker.get("line"), "color")
+        for key in ("line", "error_y", "error_x", "textfont"):
+            recolour(trace.get(key), "color")
+    return f
+
+
+def _style_figure(fig):
+    """Common layout: plain white background, light grid, framed axes and the
+    legend in one block above the plot. The figure carries no title of its
+    own: the web page shows a heading over each plot and the PDF report a
+    caption, and a title would collide with the legend."""
+    axis = dict(showline=True, linecolor="#94a3b8", linewidth=1, mirror=True,
+                ticks="outside", tickcolor="#94a3b8", ticklen=4, exponentformat="none",
+                gridcolor="#e2e8f0", zeroline=False, automargin=True)
+    fig.update_layout(
+        template="none",
+        font=dict(family=PLOT_FONT, size=13, color=PLOT_INK),
+        title=dict(text=""),
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        legend=dict(orientation="h", x=0, xanchor="left", y=1.02, yanchor="bottom",
+                    bgcolor="rgba(0,0,0,0)", font=dict(size=12)),
+        hoverlabel=dict(font=dict(family=PLOT_FONT, size=12)),
+        margin=dict(l=70, r=24, t=40, b=60),
+    )
+    fig.update_xaxes(**axis)
+    fig.update_yaxes(**axis)
+    return fig
+
+
 def _shade_repeated_phases(fig, **where):
     """Grey bands over phases below 0 and above 1, where points are repeated."""
     for x0, x1 in ((-0.1, 0.0), (1.0, 1.1)):
-        fig.add_vrect(x0=x0, x1=x1, fillcolor="lightgrey", opacity=0.35,
+        fig.add_vrect(x0=x0, x1=x1, fillcolor=PLOT_SHADE, opacity=0.45,
                       line_width=0, layer="below", **where)
 
 
 def _rms_lines(fig, rms, label, **where):
     """Zero line and dashed lines at +/- the rms residual."""
-    dashed = dict(color="dimgrey", width=1, dash="dash")
-    fig.add_hline(y=0, line=dict(color="black", width=1), **where)
+    dashed = dict(color=PLOT_MUTED, width=1, dash="dash")
+    fig.add_hline(y=0, line=dict(color=PLOT_INK, width=1), **where)
     fig.add_hline(y=rms, line=dashed, annotation_text=label,
                   annotation_position="top right", **where)
     fig.add_hline(y=-rms, line=dashed, **where)
@@ -283,6 +405,7 @@ def _residual_panel(t_obs, resid, name, symbol, axis_label, title, err=None, uni
         specs=[[{"type": "scatter"}, {"type": "box"}]],
         subplot_titles=(None, "residuals"),
     )
+    fig.update_annotations(font=dict(size=12, color=PLOT_MUTED))  # the subplot title
     fig.add_trace(
         go.Scatter(
             x=t_obs,
@@ -296,7 +419,9 @@ def _residual_panel(t_obs, resid, name, symbol, axis_label, title, err=None, uni
         col=1,
     )
     _rms_lines(fig, rms, f"± rms = {rms:.2g}{unit}", row=1, col=1)
-    fig.add_trace(go.Box(y=resid, name=axis_label, boxpoints=False), row=1, col=2)
+    fig.add_trace(go.Box(y=resid, name=axis_label, boxpoints=False,
+                         line=dict(color=backend.PRIMARY_COLOUR, width=1.5),
+                         fillcolor=PLOT_BOX_FILL), row=1, col=2)
     fig.update_yaxes(title_text=axis_label, row=1, col=1)
     fig.update_xaxes(title_text="Epoch (year)", row=1, col=1)
 
@@ -351,18 +476,20 @@ def _orbit_plotly(name):
     if init_el is not None:
         e0, n0 = backend._sky_offsets(init_el, t)
         fig.add_trace(go.Scatter(x=e0, y=n0, mode="lines", name="Initial orbit",
-                                 line=dict(dash="dot", color="grey", width=1),
+                                 line=dict(dash="dot", color=PLOT_MUTED, width=1),
                                  hoverinfo="skip"))
     fig.add_trace(go.Scatter(x=east, y=north, mode="lines", name="Fitted orbit",
-                             line=dict(color="black", width=1.5), hoverinfo="skip"))
+                             line=dict(color=PLOT_INK, width=1.5), hoverinfo="skip"))
     ne, nn = backend.line_of_nodes(el)
     fig.add_trace(go.Scatter(x=ne, y=nn, mode="lines", name="Line of nodes",
-                             line=dict(dash="dash", color="green", width=1.2)))
+                             line=dict(dash="dash", color=PLOT_NODES, width=1.4)))
     ae, an = backend._sky_offsets(el, [T, T + P / 2])
     fig.add_trace(go.Scatter(x=ae, y=an, mode="lines", name="Line of apsides",
-                             line=dict(dash="dashdot", color="purple", width=1.2)))
+                             line=dict(dash="dashdot", color=PLOT_APSIDES, width=1.4)))
     fig.add_trace(go.Scatter(x=ae[:1], y=an[:1], mode="markers", name="Periastron",
-                             marker=dict(symbol="circle-open", size=11, color="purple")))
+                             marker=dict(symbol="circle-open", size=11, color=PLOT_APSIDES,
+                                         line=dict(width=2)),
+                             meta=dict(marker_editable=False)))
 
     theta, rho, sigma = np.radians(orb.pos[:, 1]), orb.pos[:, 2], orb.pos[:, 3]
     oe, on = rho * np.sin(theta), rho * np.cos(theta)
@@ -372,12 +499,12 @@ def _orbit_plotly(name):
         xs += [oe[k], fe[k], None]
         ys += [on[k], fn[k], None]
     fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name="Observed to fitted",
-                             line=dict(color="grey", width=1), hoverinfo="skip"))
+                             line=dict(color=PLOT_MUTED, width=1), hoverinfo="skip"))
     years = backend._epochs_as_years(orb.pos[:, 0])
     fig.add_trace(go.Scatter(
         x=oe, y=on, mode="markers+text", name="Measurements (larger = more precise)",
         marker=dict(size=1.4 * np.sqrt(backend._marker_areas(sigma)),
-                    color=backend.PRIMARY_COLOUR, line=dict(width=0.6, color="black")),
+                    color=backend.PRIMARY_COLOUR, line=dict(width=0.6, color=PLOT_INK)),
         text=[f"{y:.0f}" for y in years], textposition="top right", textfont=dict(size=10),
         customdata=np.column_stack([years, orb.pos[:, 1], rho, sigma]),
         hovertemplate=("epoch %{customdata[0]:.3f}<br>θ = %{customdata[1]:.2f}°"
@@ -385,7 +512,8 @@ def _orbit_plotly(name):
                        "<extra></extra>"),
     ))
     fig.add_trace(go.Scatter(x=[0], y=[0], mode="markers", name="Primary",
-                             marker=dict(symbol="star", size=14, color="black")))
+                             marker=dict(symbol="star", size=14, color=PLOT_INK),
+                             meta=dict(marker_editable=False)))
     motion = "anticlockwise ↺" if backend.moves_anticlockwise(el) else "clockwise ↻"
     fig.add_annotation(xref="paper", yref="paper", x=0.01, y=0.99, xanchor="left",
                        yanchor="top", showarrow=False, text=f"Motion: {motion}",
@@ -419,7 +547,7 @@ def _rv_time_plotly(name):
             x=backend._epochs_as_mjd(t), y=model[:, k], mode="lines", name=f"{label} fit",
             line=dict(dash=("solid", "dash")[k], color=colour)))
     fig.update_layout(title=f"RV vs Time: {name}", xaxis_title="Time (MJD)",
-                      yaxis_title="Radial Velocity (km/s)", height=520,
+                      yaxis_title="Radial velocity (km/s)", height=520,
                       legend=dict(orientation="h"))
     return fig
 
@@ -432,12 +560,12 @@ def _rv_phase_plotly(name):
     _shade_repeated_phases(fig)
     V0, sV0 = float(orb.el[9]), float(orb.elerr[9])
     value, error = backend.round_to_error(V0, sV0)
-    fig.add_hline(y=V0, line=dict(color="black", width=1),
+    fig.add_hline(y=V0, line=dict(color=PLOT_INK, width=1),
                   annotation_text=f"V0 = {value} ± {error} km/s" if error else f"V0 = {value} km/s",
                   annotation_position="bottom right")
     if sV0 > 0:
         for sign in (1, -1):
-            fig.add_hline(y=V0 + sign * sV0, line=dict(color="black", width=1, dash="dash"))
+            fig.add_hline(y=V0 + sign * sV0, line=dict(color=PLOT_MUTED, width=1, dash="dash"))
     for label, colour, k, ep, rv, err in backend._rv_sets():
         ph = backend._phases(ep)
         symbol = ("circle", "diamond")[k]
@@ -455,7 +583,7 @@ def _rv_phase_plotly(name):
             line=dict(dash=("solid", "dash")[k], color=colour)))
     fig.update_layout(title=f"RV vs Phase: {name}",
                       xaxis_title="Orbital phase (0 = periastron; shaded: repeated points)",
-                      yaxis_title="Radial Velocity (km/s)", height=520,
+                      yaxis_title="Radial velocity (km/s)", height=520,
                       legend=dict(orientation="h"))
     fig.update_xaxes(range=[-0.1, 1.1])
     return fig
@@ -501,18 +629,21 @@ def orbplot_plotly():
     orb = backend.orb
     figs = []
     name = orb.obj.get("name", orb.obj.get("fname", "Orbit"))
+
+    def add(title, fig):
+        figs.append({"title": title, "fig_json": _as_json(_style_figure(fig))})
+
     if int(orb.obj.get("npos", 0)) > 0:
-        figs.append({"title": "Visual Orbit", "fig_json": _as_json(_orbit_plotly(name))})
+        add("Visual Orbit", _orbit_plotly(name))
     if int(orb.obj.get("nrv1", 0)) > 0 or int(orb.obj.get("nrv2", 0)) > 0:
-        figs.append({"title": "RV vs Time", "fig_json": _as_json(_rv_time_plotly(name))})
-        figs.append({"title": "RV vs Phase", "fig_json": _as_json(_rv_phase_plotly(name))})
-        figs.append({"title": "RV residuals vs Phase",
-                     "fig_json": _as_json(_rv_residuals_plotly(name))})
+        add("RV vs Time", _rv_time_plotly(name))
+        add("RV vs Phase", _rv_phase_plotly(name))
+        add("RV residuals vs Phase", _rv_residuals_plotly(name))
     res_figs = residuals_plotly(name)
     if res_figs is not None:
         fig_rho, fig_theta = res_figs
-        figs.append({"title": "Residuals: Δρ (separation)", "fig_json": _as_json(fig_rho)})
-        figs.append({"title": "Residuals: Δθ (position angle)", "fig_json": _as_json(fig_theta)})
+        add("Residuals: Δρ (separation)", fig_rho)
+        add("Residuals: Δθ (position angle)", fig_theta)
     return figs
 
 
@@ -616,6 +747,19 @@ def _fit_derived_rows():
             value, error = backend.round_to_error(derived[key]["value"], derived[key]["error"])
             rows.append({"key": key, "label": label, "value": value, "error": error})
     return rows
+
+
+def _data_balance(stats):
+    """chi2/N of the astrometry and of the velocities, when they differ by more
+    than backend.BALANCE_RATIO (see backend.data_balance_note); else None."""
+    counts = [stats["npos"], stats["npos"], stats["nrv1"], stats["nrv2"]]
+    parts = [stats["chi2n_theta"] * counts[0], stats["chi2n_rho"] * counts[1],
+             stats["chi2n_rv1"] * counts[2], stats["chi2n_rv2"] * counts[3]]
+    if backend.data_balance_note(parts, counts) is None:
+        return None
+    n_ast, n_rv = counts[0] + counts[1], counts[2] + counts[3]
+    return {"astrometry": (parts[0] + parts[1]) / n_ast, "n_astrometry": n_ast,
+            "velocities": (parts[2] + parts[3]) / n_rv, "n_velocities": n_rv}
 
 
 def _form_fit_options(form):
@@ -790,6 +934,9 @@ def run_fit_to_dir(
                 f"Could not parse fit statistics in {run_dir}:\n",
                 traceback.format_exc(),
             )
+        balance = _data_balance(stats)
+        if balance:
+            stats["balance"] = balance
         derived = compute_derived(elements, stats)
         point_tables = _build_point_tables(full_points, point_filter, flipped_positions)
 
@@ -846,6 +993,10 @@ def run_fit_to_dir(
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "change-me")
+# The PDF report receives the figures as drawn in the browser (zoom and marker
+# style included). For a large dataset they exceed Flask's default limit of
+# 500 kB for a form field, which made the report request fail with error 413.
+app.config["MAX_FORM_MEMORY_SIZE"] = 32 * 1024 * 1024
 
 # Plain-language reference for the orbital elements, shown as tooltips,
 # under-checkbox captions, and the expandable glossary on the upload page.
@@ -854,8 +1005,8 @@ ELEMENT_FULL_NAMES = {
     "T": "Time of periastron",
     "e": "Eccentricity",
     "a": "Semi-major axis",
-    "W": "Longitude of ascending node (Ω)",
-    "w": "Argument of periastron (ω)",
+    "W": "Position angle of the ascending node",
+    "w": "Argument of periastron",
     "i": "Inclination",
     "K1": "RV semi-amplitude (primary)",
     "K2": "RV semi-amplitude (secondary)",
@@ -875,16 +1026,80 @@ ELEMENT_GLOSSARY = {
 }
 ELEMENT_SHORT_LABELS = {
     "P": "period",
-    "T": "periastron time",
+    "T": "time of periastron",
     "e": "eccentricity",
     "a": "semi-major axis",
-    "W": "node angle",
-    "w": "periastron angle",
+    "W": "ascending node",
+    "w": "argument of periastron",
     "i": "inclination",
-    "K1": "RV amp. 1",
-    "K2": "RV amp. 2",
-    "V0": "systemic v",
+    "K1": "velocity amplitude, primary",
+    "K2": "velocity amplitude, secondary",
+    "V0": "systemic velocity",
 }
+# Symbols as printed in the paper; the form fields keep the file's names.
+ELEMENT_SYMBOLS = {"W": "Ω", "w": "ω", "K1": "K<sub>1</sub>", "K2": "K<sub>2</sub>",
+                   "V0": "V<sub>0</sub>"}
+
+
+def element_symbol(name):
+    """An element's symbol for display, e.g. W -> Ω and K1 -> K with subscript 1."""
+    return Markup(ELEMENT_SYMBOLS[name]) if name in ELEMENT_SYMBOLS else escape(name)
+
+
+# Labels of backend.DERIVED_LABELS with proper symbols, for the web page.
+FIT_DERIVED_LABELS_HTML = {
+    "M_sin3i": "M<sub>1+2</sub> sin³<i>i</i> (M<sub>☉</sub>)",
+    "q": "Mass ratio <i>q</i> = M<sub>2</sub>/M<sub>1</sub> = K<sub>1</sub>/K<sub>2</sub>",
+    "M_total": "Total mass M<sub>1+2</sub> (M<sub>☉</sub>)",
+    "M1": "Primary mass M<sub>1</sub> (M<sub>☉</sub>)",
+    "M2": "Secondary mass M<sub>2</sub> (M<sub>☉</sub>)",
+    "a_AU": "Semi-major axis <i>a</i> (AU)",
+    "parallax_orbital_mas": "Orbital parallax (mas)",
+    "distance_pc": "Distance (pc)",
+}
+
+
+def fit_derived_label(row):
+    """Display label of a row from _fit_derived_rows()."""
+    key = row.get("key") if hasattr(row, "get") else None
+    if key in FIT_DERIVED_LABELS_HTML:
+        return Markup(FIT_DERIVED_LABELS_HTML[key])
+    return escape(row.get("label", "") if hasattr(row, "get") else row)
+
+
+def value_error(value, error=None):
+    """A value and its 1-sigma error as display strings: the error to two
+    significant figures and the value to the same decimal place. Without a
+    usable error the value is shown in full and the error string is empty."""
+    try:
+        value = float(value)
+        error = None if error is None else float(error)
+    except (TypeError, ValueError):
+        return str(value), ""
+    if error is None or not np.isfinite(error) or error <= 0 or not np.isfinite(value):
+        return f"{value:.10g}", ""
+    return backend.round_to_error(value, error)
+
+
+def _asset_version():
+    """Changes whenever the stylesheet or the page script does, so browsers
+    fetch the new files instead of using old cached copies."""
+    digest = hashlib.sha1()
+    for rel in ("css/app.css", "js/app.js"):
+        path = APP_DIR / "static" / rel
+        if path.exists():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
+
+
+app.jinja_env.globals.update(
+    asset_version=_asset_version(),
+    app_version=getattr(pysvorbit, "__version__", ""),
+    element_names=ELEMENT_FULL_NAMES,
+    element_symbol=element_symbol,
+    fit_derived_label=fit_derived_label,
+    value_error=value_error,
+)
 
 
 # @app.route("/", methods=["GET"])
@@ -908,6 +1123,7 @@ def index():
         glossary=ELEMENT_GLOSSARY,
         short_labels=ELEMENT_SHORT_LABELS,
         sample_files=SAMPLE_FILES,
+        sample_labels=SAMPLE_LABELS,
     )
 
 
@@ -1219,7 +1435,7 @@ def _pdf_table(rows, col_widths=None):
     t.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#7c5cff")),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f1d3d")),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                 ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
@@ -1261,26 +1477,54 @@ def _plotly_json_to_png(fig_json: str, width=1000, height=620, scale=2) -> bytes
     )
 
 
-# @app.route("/report/<run_id>")
-# def report(run_id):
-@app.route("/report/<run_id>", methods=["GET", "POST"])
-def report(run_id):
-    run_dir = RUNS_DIR / run_id
-    if not run_dir.exists():
-        flash("Run not found.", "error")
-        return redirect(url_for("index"))
+def _observation_tables(point_tables):
+    """Report tables of every observation read from the file, with its
+    residual and whether the fit used it (used by the Streamlit app)."""
+    story = []
+    specs = (
+        ("pos", "Positions", ["Epoch", "θ (°)", "ρ (\")", "Error (\")", "Source", "Δθ (°)", "Δρ (\")", "Used"],
+         ("epoch", "theta", "rho", "err", "source", "dtheta", "drho")),
+        ("rv1", "Velocities of the primary", ["Epoch", "RV (km/s)", "Error", "Source", "ΔRV", "Used"],
+         ("epoch", "rv", "err", "source", "drv")),
+        ("rv2", "Velocities of the secondary", ["Epoch", "RV (km/s)", "Error", "Source", "ΔRV", "Used"],
+         ("epoch", "rv", "err", "source", "drv")),
+    )
+    for key, title, header, fields in specs:
+        rows = (point_tables or {}).get(key) or []
+        if not rows:
+            continue
+        story.append(Paragraph(title, _PDF_H3))
+        table = [header]
+        for row in rows:
+            cells = []
+            for field in fields:
+                value = row.get(field, "")
+                if field == "source":
+                    cells.append(str(value))
+                elif field == "err":
+                    cells.append(f"{value:.4g}")
+                else:
+                    cells.append(f"{value:.4f}")
+            used = "yes" if row.get("included", True) else "no"
+            if row.get("flipped"):
+                used += " (flipped)"
+            table.append(cells + [used])
+        story.append(_pdf_table(table))
+    if story:
+        story.insert(0, Paragraph("Observations", _PDF_H2))
+    return story
 
-    data = None
-    summary_path = run_dir / "summary.json"
-    if summary_path.exists():
-        try:
-            data = json.loads(summary_path.read_text())
-        except Exception:
-            data = None
 
-    pdf_path = run_dir / f"{run_id}_report.pdf"
+def build_report_pdf(data, plotly_figs, run_dir, run_id, point_tables=None):
+    """The PDF report as bytes.
+
+    data is a run's summary (as in summary.json; None if unavailable),
+    plotly_figs the figures to show ([{title, fig_json}], falling back to the
+    run's saved PNG files), and point_tables, if given, adds every observation.
+    Shared by the Flask route below and the Streamlit app."""
+    buffer = io.BytesIO()
     doc = SimpleDocTemplate(
-        str(pdf_path),
+        buffer,
         pagesize=A4,
         topMargin=1.8 * cm,
         bottomMargin=1.8 * cm,
@@ -1293,11 +1537,11 @@ def report(run_id):
     story.append(Paragraph(f"Run ID: {run_id}", _PDF_META))
     obj_name = (data or {}).get("stats", {}).get("name")
     if obj_name:
-        story.append(Paragraph(f"Object: {obj_name}", _PDF_META))
+        story.append(Paragraph(f"Object: {xml_escape(str(obj_name))}", _PDF_META))
     story.append(
         Paragraph(
             "Python Implementation of Tokovinin’s original OrbitX code. This version, enhanced by "
-            "Prof. Mashhoor Al-Wardat and Dr. Mohammed Hussin Talafha, analyzes orbits of visual "
+            "Prof. Mashhoor Al-Wardat and Dr. Mohammed Hussin Talafha, analyses orbits of visual "
             "binaries (VB) using data from the 4th Catalogue of Interferometric Measurements or SOAR "
             "telescope, spectroscopic binaries (SB) using SB9 catalogue data, or any binary system "
             "with both interferometric and spectroscopic measurements.",
@@ -1322,14 +1566,15 @@ def report(run_id):
             story.append(Paragraph("Orbital Elements", _PDF_H2))
             rows = [["Parameter", "Value", "Unit", "Error", "Fit?"]]
             for row in elements:
-                err = f'{row["err"]:.3g}' if row.get("fit") == 1 else "—"
+                fitted = row.get("fit") == 1
+                value, err = value_error(row["value"], row["err"] if fitted else None)
                 rows.append(
                     [
                         row["name"],
-                        f'{row["value"]:.10g}',
+                        value,
                         row.get("unit", ""),
-                        err,
-                        "Yes" if row.get("fit") == 1 else "No",
+                        err if fitted and err else "—",
+                        "Yes" if fitted else "No",
                     ]
                 )
             story.append(
@@ -1409,7 +1654,7 @@ def report(run_id):
 
         derived = data.get("derived", {})
         if derived:
-            story.append(Paragraph("Derived Quantities (Masses)", _PDF_H2))
+            story.append(Paragraph("Masses from the Parallax", _PDF_H2))
             for w in derived.get("warnings", []):
                 story.append(Paragraph(f"Note: {w}", _PDF_WARN))
             labels = [
@@ -1454,37 +1699,10 @@ def report(run_id):
             img_reader_source.seek(0)
         target.append(RLImage(img_reader_source, width=draw_w, height=draw_h))
 
-    # plotly_figs = (data or {}).get("plotly_figs") or []
-    # plotly_figs = (data or {}).get("plotly_figs") or []
-    plotly_figs = []
+    if point_tables:
+        story.extend(_observation_tables(point_tables))
+
     plots_added = False
-
-    if request.method == "POST":
-        raw_plot_states = request.form.get("plot_states", "")
-        if raw_plot_states:
-            try:
-                current_plot_states = json.loads(raw_plot_states)
-
-                for state in current_plot_states:
-                    plotly_figs.append(
-                        {
-                            "fig_json": json.dumps(
-                                {
-                                    "data": state.get("data", []),
-                                    "layout": state.get("layout", {}),
-                                }
-                            )
-                        }
-                    )
-            except (TypeError, ValueError, json.JSONDecodeError):
-                plotly_figs = []
-
-    # For a normal GET request, or if no current browser state was received,
-    # use the Plotly figures saved with the run.
-    if not plotly_figs:
-        plotly_figs = (data or {}).get("plotly_figs") or []
-
-    # Prefer the current Plotly figures from the web UI.
     if plotly_figs:
         plotly_story = [
             PageBreak(),
@@ -1497,7 +1715,7 @@ def report(run_id):
                 png_bytes = _plotly_json_to_png(item["fig_json"])
                 _add_image(
                     plotly_story,
-                    item.get("title", ""),
+                    xml_escape(str(item.get("title", ""))),
                     io.BytesIO(png_bytes),
                     is_bytesio=True,
                 )
@@ -1521,8 +1739,7 @@ def report(run_id):
             story.append(Paragraph("Plots", _PDF_H2))
             story.append(
                 Paragraph(
-                    "Click-to-enlarge and marker styling are available in the web UI; "
-                    "this PDF embeds the same images.",
+                    "The interactive versions of these plots are on the results page.",
                     _PDF_BODY,
                 )
             )
@@ -1534,6 +1751,51 @@ def report(run_id):
                     story.append(Paragraph(f"(Could not embed {p.name})", _PDF_BODY))
 
     doc.build(story)
+    return buffer.getvalue()
+
+
+def _posted_plot_states(form):
+    """The figures sent by the results page as drawn there (zoom and marker
+    style included), as [{title, fig_json}]; empty if none or unreadable."""
+    raw = form.get("plot_states", "")
+    if not raw:
+        return []
+    try:
+        return [
+            {
+                "title": str(state.get("title", "")),
+                "fig_json": json.dumps({"data": state.get("data", []),
+                                        "layout": state.get("layout", {})}),
+            }
+            for state in json.loads(raw)
+        ]
+    except (TypeError, ValueError, AttributeError):
+        return []
+
+
+@app.route("/report/<run_id>", methods=["GET", "POST"])
+def report(run_id):
+    run_dir = RUNS_DIR / run_id
+    if not run_dir.exists():
+        flash("Run not found.", "error")
+        return redirect(url_for("index"))
+
+    data = None
+    summary_path = run_dir / "summary.json"
+    if summary_path.exists():
+        try:
+            data = json.loads(summary_path.read_text())
+        except Exception:
+            data = None
+
+    # Prefer the figures as they are on the page; for a plain GET request, or
+    # if none were sent, use the figures saved with the run.
+    plotly_figs = _posted_plot_states(request.form) if request.method == "POST" else []
+    if not plotly_figs:
+        plotly_figs = (data or {}).get("plotly_figs") or []
+
+    pdf_path = run_dir / f"{run_id}_report.pdf"
+    pdf_path.write_bytes(build_report_pdf(data, plotly_figs, run_dir, run_id))
     return send_file(
         pdf_path,
         as_attachment=True,

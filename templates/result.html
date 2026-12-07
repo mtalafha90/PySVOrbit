@@ -1,479 +1,470 @@
 {% extends "base.html" %}
-{% block title %}Fit Results{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}{% if stats is defined and stats.name %}{{ stats.name }} · {% endif %}Fit results{% endblock %}
+{% block head %}
+  <!-- Plotly is served from this site, not a CDN, so the plots also work on
+       networks that block third-party scripts, e.g. some campus networks. -->
+  <script src="{{ url_for('static', filename='vendor/plotly-2.30.0.min.js') }}" defer></script>
+{% endblock %}
 
 {% block content %}
-<div class="hero">
-  <h1>Fit Results</h1>
-  <div class="subtitle">Run ID: <code>{{ run_id }}</code></div>
-</div>
+{% set has_stats = stats is defined and stats %}
+{% set npos = (stats.npos if has_stats else 0) or 0 %}
+{% set nrv1 = (stats.nrv1 if has_stats else 0) or 0 %}
+{% set nrv2 = (stats.nrv2 if has_stats else 0) or 0 %}
+{% set pt = point_tables if point_tables is defined and point_tables else {} %}
+{% set n_points = (pt.pos or [])|length + (pt.rv1 or [])|length + (pt.rv2 or [])|length %}
+{% set figs = plotly_figs if plotly_figs is defined and plotly_figs else [] %}
 
-<div class="card">
-  <div class="row" style="justify-content:space-between">
-    <div>
-      <h2>Summary</h2>
-
-      {% if stats is defined %}
-      <div class="subtitle">
-        <b>Object:</b> {{ stats.name }} •
-        <span class="term" title="Number of astrometric (visual/interferometric) position measurements used">
-          <b>Positions:</b> {{ stats.npos }}</span> •
-        <span class="term" title="Number of radial-velocity measurements for the primary star">
-          <b>RV1:</b> {{ stats.nrv1 }}</span> •
-        <span class="term" title="Number of radial-velocity measurements for the secondary star">
-          <b>RV2:</b> {{ stats.nrv2 }}</span> •
-        <span class="term" title="Apparent shift due to Earth's orbit, used to convert angular size to distance">
-          <b>Parallax:</b> {{ stats.parallax }} mas</span> •
-        <span class="term"
-          title="Total chi-squared: how well the fit matches the data relative to your quoted measurement errors">
-          <b>Chi²:</b> {{ "%.4g"|format(stats.chi2) }}</span>
-        {% if stats.fit_method %} •
-        <span class="term" title="Bounded: trust-region-reflective fit with physical limits. LM: Levenberg–Marquardt, no limits.">
-          <b>Method:</b> {{ "bounded" if stats.fit_method == "bounded" else "Levenberg–Marquardt" }}</span>
-        {% endif %}
-        {% if stats.npos is defined and stats.npos > 0 %} •
-        <span class="term" title="Position angles are referred to the equinox J2000.0 by adding 0.00557° sin(RA) sec(Dec) (2000 − t)">
-          <b>Position angles:</b>
-          {% if stats.precessed %}precessed to J2000.0{% if stats.precession_range %}
-          ({{ "%.3f"|format(stats.precession_range[0]) }}° to {{ "%.3f"|format(stats.precession_range[1]) }}°){% endif %}
-          {% else %}as given{% endif %}</span>
-        {% endif %}
-      </div>
-      {% else %}
-      <div class="subtitle"><b>Summary:</b> N/A</div>
+<section class="page-head">
+  <div>
+    <p class="eyebrow">Fit results</p>
+    <h1>{{ stats.name if has_stats and stats.name else "Your binary star" }}</h1>
+    <ul class="meta-list">
+      {% if has_stats and stats.fit_method %}
+      <li title="Bounded: trust-region-reflective fit with physical limits. Levenberg–Marquardt: no limits.">
+        {{ "Bounded fit" if stats.fit_method == "bounded" else "Levenberg–Marquardt fit" }}</li>
       {% endif %}
-    </div>
-
-    <div class="row">
-      {% if output_csv %}
-      <a class="btn primary" href="{{ url_for('download', run_id=run_id, filename=output_csv) }}">⬇ Download CSV</a>
-      <!-- <a class="btn primary" href="{{ url_for('report', run_id=run_id) }}">⬇ Download PDF Report</a> -->
-      <a class="btn primary" href="{{ url_for('report', run_id=run_id) }}" id="downloadPdfBtn">⬇ Download PDF Report</a>
+      {% if npos > 0 %}
+      <li title="Position angles are referred to the equinox J2000.0 by adding 0.00557° sin(RA) sec(Dec) (2000 − t)">
+        Position angles {% if stats.precessed %}precessed to J2000.0{% if stats.precession_range %}
+        ({{ "%.3f"|format(stats.precession_range[0]) }}° to {{ "%.3f"|format(stats.precession_range[1]) }}°){% endif %}{% else %}as given{% endif %}</li>
       {% endif %}
-      <a class="btn" href="{{ url_for('index') }}">↩ New Fit</a>
-    </div>
+      <li>Run <code>{{ run_id }}</code></li>
+    </ul>
   </div>
-
-  <div class="spacer"></div>
-  <details class="glossary">
-    <summary>❔ How do I tell if this is a good fit?</summary>
-    <div class="glossary-body subtitle">
-      Look at <b>reduced chi² per data type</b> below: values close to <b>1</b> mean the fit
-      matches your data about as well as your quoted measurement errors would predict — a good
-      sign. Much <b>larger than 1</b> usually means the model doesn't quite match the data (or
-      your errors were underestimated); much <b>smaller than 1</b> usually means the errors were
-      overestimated. Also check <b>RMS</b> (root-mean-square residual): it tells you, in real
-      units, how far the fit typically misses each data point.
-    </div>
-  </details>
-
-  {% if stats is defined and stats.npos > 0 or stats.nrv1 > 0 or stats.nrv2 > 0 %}
-  <div class="spacer"></div>
-  <table>
-    <thead>
-      <tr>
-        <th>Data type</th>
-        <th>Reduced χ²</th>
-        <th>RMS residual</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% if stats.npos > 0 %}
-      <tr>
-        <td>Position angle (θ)</td>
-        <td class="num">{{ "%.3g"|format(stats.chi2n_theta) }}</td>
-        <td class="num">{{ "%.4g"|format(stats.rms_theta) }}°</td>
-      </tr>
-      <tr>
-        <td>Separation (ρ)</td>
-        <td class="num">{{ "%.3g"|format(stats.chi2n_rho) }}</td>
-        <td class="num">{{ "%.4g"|format(stats.rms_rho) }}″</td>
-      </tr>
-      {% endif %}
-      {% if stats.nrv1 > 0 %}
-      <tr>
-        <td>RV1 (primary)</td>
-        <td class="num">{{ "%.3g"|format(stats.chi2n_rv1) }}</td>
-        <td class="num">{{ "%.4g"|format(stats.rms_rv1) }} km/s</td>
-      </tr>
-      {% endif %}
-      {% if stats.nrv2 > 0 %}
-      <tr>
-        <td>RV2 (secondary)</td>
-        <td class="num">{{ "%.3g"|format(stats.chi2n_rv2) }}</td>
-        <td class="num">{{ "%.4g"|format(stats.rms_rv2) }} km/s</td>
-      </tr>
-      {% endif %}
-    </tbody>
-  </table>
-  {% endif %}
-
-  <div class="spacer"></div>
-  <form method="POST" action="{{ url_for('cleanup', run_id=run_id) }}">
-    <button class="btn danger" type="submit">🗑 Delete run files</button>
-  </form>
-</div>
-<div class="grid grid-2">
-  <div class="card">
-    <h2>Orbital Elements</h2>
-    <div class="spacer"></div>
-    <table>
-      <thead>
-        <tr>
-          <th>Parameter</th>
-          <th>Value</th>
-          <th>Unit</th>
-          <th><span class="term"
-              title="Uncertainty on the fitted value (1-sigma). Only meaningful when Fit? = Yes.">Error</span></th>
-          <th><span class="term"
-              title="Yes = the tool solved for this value. No = it was held fixed at the value from your file.">Fit?</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in elements %}
-        <tr>
-          <td><b class="term" title="{{ glossary.get(row.name, '') }}">{{ row.name }}</b></td>
-          <td class="num">{{ "%.10g"|format(row.value) }}</td>
-          <td>{{ row.unit if row.unit is defined else "" }}{% if row.name in ("P","T") %}<span class="term"
-              title="Guessed from the value's size (>200 means days); the tool doesn't otherwise know your file's time convention.">*</span>{%
-            endif %}</td>
-          <td class="num">{{ "%.3g"|format(row.err) if row.fit==1 else "—" }}</td>
-          <td>{{ "Yes" if row.fit==1 else "No" }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% if fit_derived %}
-  <div class="card">
-    <h2>Masses and orbital parallax from the fit</h2>
-    <div class="subtitle">
-      The two velocity amplitudes fix the size of the orbit in kilometres, and the astrometry
-      fixes it in arcseconds, so together they measure the parallax without assuming one.
-      Errors are 1σ, from random draws from the full covariance of the fit.
-    </div>
-    <div class="spacer"></div>
-    <table>
-      <thead>
-        <tr><th>Quantity</th><th>Value</th><th>± 1σ</th></tr>
-      </thead>
-      <tbody>
-        {% for row in fit_derived %}
-        <tr>
-          <td>{{ row.label }}</td>
-          <td class="num">{{ row.value }}</td>
-          <td class="num">{{ row.error }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
-
-  <div class="card">
-    <h2>Derived quantities (Masses)</h2>
-    <div class="subtitle">From the parallax in your file (or a value you enter below) and Kepler's third law.</div>
-    <div class="spacer"></div>
-
-    {% if derived is defined %}
-    {% if derived.warnings and derived.warnings|length > 0 %}
-    <div class="callout">
-      <b>Notes:</b>
-      <ul class="checklist">
-        {% for w in derived.warnings %}
-        <li>{{ w }}</li>
-        {% endfor %}
-      </ul>
-    </div>
-    <div class="spacer"></div>
+  <div class="row actions">
+    {% if output_csv %}
+    <a class="btn" href="{{ url_for('download', run_id=run_id, filename=output_csv) }}">{{ icon("table") }}Results (CSV)</a>
     {% endif %}
+    <a class="btn btn-primary" id="downloadPdfBtn" href="{{ url_for('report', run_id=run_id) }}">{{ icon("download") }}PDF report</a>
+  </div>
+</section>
 
-    <table>
-      <thead>
-        <tr>
-          <th>Quantity</th>
-          <th>Value</th>
-        </tr>
-      </thead>
-      <tbody>
+{% if has_stats %}
+<dl class="facts">
+  <div class="fact"><dt>Positions</dt><dd>{{ npos }}</dd></div>
+  <div class="fact"><dt>Velocities, primary</dt><dd>{{ nrv1 }}</dd></div>
+  <div class="fact"><dt>Velocities, secondary</dt><dd>{{ nrv2 }}</dd></div>
+  <div class="fact">
+    <dt><span class="term" title="Total chi-squared: how far the fit is from the data, measured in units of the quoted errors">Total χ²</span></dt>
+    <dd>{{ "%.4g"|format(stats.chi2 or 0) }}</dd>
+  </div>
+  <div class="fact">
+    <dt>Parallax in the file</dt>
+    <dd>{% if stats.parallax %}{{ "%.4g"|format(stats.parallax) }} <small>mas</small>{% else %}<small>not given</small>{% endif %}</dd>
+  </div>
+</dl>
+{% endif %}
+
+<nav class="tabs" role="tablist" aria-label="Result sections">
+  <a class="tab" role="tab" id="tab-overview" href="#overview" aria-controls="overview" aria-selected="true">Overview</a>
+  <a class="tab" role="tab" id="tab-plots" href="#plots" aria-controls="plots" aria-selected="false">Plots<span class="count">{{ figs|length }}</span></a>
+  {% if n_points > 0 %}
+  <a class="tab" role="tab" id="tab-data" href="#data" aria-controls="data" aria-selected="false">Data points<span class="count">{{ n_points }}</span></a>
+  {% endif %}
+</nav>
+
+{# ============================== Overview ============================== #}
+<section class="tab-panel" id="overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1">
+  <div class="overview">
+    <div class="stack">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Orbital elements</h2>
+          <p>Best-fit values with 1σ errors. Each value is rounded to match its error (given to two
+            significant figures); point at a value to see it in full.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Element</th>
+              <th class="num">Value</th>
+              <th class="num">± 1σ</th>
+              <th>Unit</th>
+              <th class="col-status"><span class="term" title="Fitted: solved for by the fit. Fixed: held at the value in your file.">Status</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in elements %}
+            {% set fitted = row.fit == 1 %}
+            {% set shown = value_error(row.value, row.err if fitted else none) %}
+            <tr>
+              <td title="{{ glossary.get(row.name, '') }}"><span class="sym">{{ element_symbol(row.name) }}</span>
+                <span class="el-name">{{ element_names.get(row.name, '') }}</span></td>
+              <td class="num" title="{{ '%.10g'|format(row.value) }}">{{ shown[0] }}</td>
+              <td class="num">{{ shown[1] if fitted and shown[1] else "—" }}</td>
+              <td>{{ (row.unit if row.unit is defined else "")|replace('"', '″') }}{% if row.name in ("P", "T") %}<span class="hint-mark"
+                  title="Guessed from the size of the period (more than 200 means days); the file does not say which unit it uses.">?</span>{% endif %}</td>
+              <td class="col-status">{% if fitted %}<span class="badge badge-accent">Fitted</span>{% else %}<span class="badge">Fixed</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <details class="disclosure">
+        <summary>{{ icon("help") }}What do these elements mean?</summary>
+        <div class="disclosure-body">
+          <ul>
+            {% for row in elements %}{% if glossary.get(row.name) %}
+            <li><b>{{ element_symbol(row.name) }}</b> ({{ element_names.get(row.name, row.name) }}): {{ glossary.get(row.name) }}</li>
+            {% endif %}{% endfor %}
+          </ul>
+        </div>
+      </details>
+    </div>
+    {% if has_stats and (npos > 0 or nrv1 > 0 or nrv2 > 0) %}
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Fit quality</h2>
+            <p>A reduced χ² close to 1 means the fit matches the data about as well as the quoted
+              errors predict. RMS is the typical miss, in real units.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr><th>Data</th><th class="num">N</th><th class="num">Reduced χ²</th><th class="num">RMS</th></tr>
+            </thead>
+            <tbody>
+              {% if npos > 0 %}
+              <tr><td>Position angle θ</td><td class="num">{{ npos }}</td>
+                <td class="num">{{ "%.3g"|format(stats.chi2n_theta) }}</td><td class="num">{{ "%.3g"|format(stats.rms_theta) }}°</td></tr>
+              <tr><td>Separation ρ</td><td class="num">{{ npos }}</td>
+                <td class="num">{{ "%.3g"|format(stats.chi2n_rho) }}</td><td class="num">{{ "%.3g"|format(stats.rms_rho) }}″</td></tr>
+              {% endif %}
+              {% if nrv1 > 0 %}
+              <tr><td>Velocity, primary</td><td class="num">{{ nrv1 }}</td>
+                <td class="num">{{ "%.3g"|format(stats.chi2n_rv1) }}</td><td class="num">{{ "%.3g"|format(stats.rms_rv1) }} km/s</td></tr>
+              {% endif %}
+              {% if nrv2 > 0 %}
+              <tr><td>Velocity, secondary</td><td class="num">{{ nrv2 }}</td>
+                <td class="num">{{ "%.3g"|format(stats.chi2n_rv2) }}</td><td class="num">{{ "%.3g"|format(stats.rms_rv2) }} km/s</td></tr>
+              {% endif %}
+            </tbody>
+          </table>
+        </div>
+        {% if stats.balance %}
+        <div class="callout callout-warn" role="note">
+          {{ icon("alert", 18) }}
+          <div>
+            <strong>The two kinds of data disagree with their errors.</strong>
+            χ²/N is {{ "%.2f"|format(stats.balance.astrometry) }} for the astrometry
+            ({{ stats.balance.n_astrometry }} residuals) and {{ "%.2f"|format(stats.balance.velocities) }}
+            for the velocities ({{ stats.balance.n_velocities }}), so their relative weights in this fit
+            may be wrong. Check the errors; if they cannot be improved, scale the errors of one kind
+            until its χ²/N is close to 1, and fit again.
+          </div>
+        </div>
+        {% endif %}
+        <details class="disclosure">
+          <summary>{{ icon("help") }}How do I tell if this is a good fit?</summary>
+          <div class="disclosure-body">
+            <p>Values of <b>reduced χ²</b> close to <b>1</b> mean the fit matches your data about as
+              well as your quoted errors predict. Much <b>larger than 1</b> usually means the model
+              does not quite match the data, or the errors are too small; much <b>smaller than 1</b>
+              usually means the errors are too large.</p>
+            <p>The <b>RMS</b> (root-mean-square residual) tells you, in real units, how far the fit
+              typically misses each point. The plots show where the misses are.</p>
+          </div>
+        </details>
+      </div>
+    {% endif %}
+    </div>
+
+    <div class="stack">
+      {% if fit_derived %}
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Masses and orbital parallax from the fit</h2>
+            <p>The two velocity amplitudes give the size of the orbit in kilometres and the astrometry
+              gives it in arcseconds, so together they measure the parallax without assuming one.
+              Errors are 1σ, from random draws from the full covariance of the fit.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Quantity</th><th class="num">Value</th><th class="num">± 1σ</th></tr></thead>
+            <tbody>
+              {% for row in fit_derived %}
+              <tr><td>{{ fit_derived_label(row) }}</td><td class="num">{{ row.value }}</td><td class="num">{{ row.error or "—" }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="card" id="masses">
+        <div class="card-head">
+          <div>
+            <h2>Masses from the parallax</h2>
+            <p>From the parallax in your file (or a value you enter below) and Kepler’s third law.</p>
+          </div>
+        </div>
+
+        {% if derived is defined and derived %}
+        {% if derived.warnings %}
+        <div class="callout callout-warn" role="note" style="margin-bottom:14px">
+          {{ icon("alert", 18) }}
+          <div><strong>Notes</strong>
+            <ul>{% for w in derived.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+          </div>
+        </div>
+        {% endif %}
+
         {% macro derived_row(key, label, tip) %}
         {% if derived[key] is defined %}
         <tr>
-          <td class="term" title="{{ tip }}">{{ label|safe }}</td>
-          <td class="num">
-            {{ "%.6g"|format(derived[key]) }}
-            {% if derived.override_key == key %}<span class="pill info">entered</span>{% endif %}
-          </td>
+          <td><span class="term" title="{{ tip }}">{{ label|safe }}</span>
+            {% if derived.override_key == key %}<span class="badge badge-accent">entered</span>{% endif %}</td>
+          <td class="num" title="{{ '%.10g'|format(derived[key]) }}">{{ "%.4g"|format(derived[key]) }}</td>
         </tr>
         {% endif %}
         {% endmacro %}
-        {{ derived_row("parallax_mas", "Parallax (mas)", "As read from your file, unless entered below") }}
-        {{ derived_row("distance_pc", "Distance (pc)", "Distance = 1000 / parallax (mas)") }}
-        {{ derived_row("a_AU", "a (AU)", "The orbit's physical size: angular size × distance") }}
-        {% if derived.P_yr is defined %}
-        <tr>
-          <td class="term" title="Period converted to years, as used in the mass calculation">P (yr used)</td>
-          <td class="num">{{ "%.6g"|format(derived.P_yr) }}</td>
-        </tr>
-        {% endif %}
-        {{ derived_row("M_total_Msun", "M<sub>total</sub> (M☉)", "Combined mass of both stars, from Kepler's third law
-        (a³/P²)") }}
-        {% if derived.q_M2_over_M1 is defined %}
-        <tr>
-          <td class="term" title="Mass ratio: a star with a smaller RV swing (K) is the heavier one">q = M2/M1</td>
-          <td class="num">{{ "%.6g"|format(derived.q_M2_over_M1) }}</td>
-        </tr>
-        {% endif %}
-        {{ derived_row("M1_Msun", "M1 (M☉)", "Mass of the primary star, in solar masses") }}
-        {{ derived_row("M2_Msun", "M2 (M☉)", "Mass of the secondary star, in solar masses") }}
-      </tbody>
-    </table>
-    {% else %}
-    <div class="subtitle">Derived quantities not available.</div>
-    {% endif %}
-
-    <div class="spacer"></div>
-    <details class="glossary">
-      <summary>❔ Know one of these instead? Enter it to work out the rest</summary>
-      <div class="glossary-body">
-        <div class="subtitle">
-          All of these are linked by the same physics: parallax ↔ distance ↔
-          physical size (a, AU) ↔ total mass ↔ individual masses. If you
-          don't have (or don't trust) the parallax, but you know e.g. the
-          primary's mass from its spectral type, enter that instead and
-          everything else is worked out from it.
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Quantity</th><th class="num">Value</th></tr></thead>
+            <tbody>
+              {{ derived_row("parallax_mas", "Parallax (mas)", "As read from your file, unless entered below") }}
+              {{ derived_row("distance_pc", "Distance (pc)", "Distance = 1000 / parallax (mas)") }}
+              {{ derived_row("a_AU", "Semi-major axis <i>a</i> (AU)", "The orbit’s physical size: angular size × distance") }}
+              {{ derived_row("P_yr", "Period used (years)", "The period in years, as used in the mass calculation") }}
+              {{ derived_row("M_total_Msun", "Total mass (M<sub>☉</sub>)", "Combined mass of both stars, from Kepler’s third law (a³/P²)") }}
+              {{ derived_row("q_M2_over_M1", "Mass ratio <i>q</i> = M<sub>2</sub>/M<sub>1</sub>", "The star with the smaller velocity swing (K) is the heavier one") }}
+              {{ derived_row("M1_Msun", "Primary mass M<sub>1</sub> (M<sub>☉</sub>)", "Mass of the primary star, in solar masses") }}
+              {{ derived_row("M2_Msun", "Secondary mass M<sub>2</sub> (M<sub>☉</sub>)", "Mass of the secondary star, in solar masses") }}
+            </tbody>
+          </table>
         </div>
-        <div class="spacer"></div>
-        <form method="POST" action="{{ url_for('recompute', run_id=run_id) }}" class="row">
-          <select name="override_key">
-            <option value="">— use parallax from file —</option>
-            {% for key, label in (derived_labels or {}).items() %}
-            <option value="{{ key }}" {% if derived is defined and derived.override_key==key %}selected{% endif %}>{{
-              label }}</option>
-            {% endfor %}
+        {% else %}
+        <p class="muted">Derived quantities are not available for this fit.</p>
+        {% endif %}
+
+        <details class="disclosure" {% if derived is defined and derived and derived.override_key %}open{% endif %}>
+          <summary>{{ icon("sliders") }}Know one of these instead? Enter it to work out the rest</summary>
+          <div class="disclosure-body">
+            <p>Parallax, distance, physical size (a in AU), total mass and the individual masses are
+              linked by the same physics. If you do not have (or do not trust) the parallax but know,
+              say, the primary’s mass from its spectral type, enter that instead and the rest is worked
+              out from it.</p>
+            <form method="POST" action="{{ url_for('recompute', run_id=run_id) }}#masses" class="override-form" data-busy="Working it out…">
+              <label class="visually-hidden" for="override_key">Quantity you know</label>
+              <select class="select" id="override_key" name="override_key">
+                <option value="">Use the parallax from the file</option>
+                {% for key, label in (derived_labels or {}).items() %}
+                <option value="{{ key }}" {% if derived is defined and derived and derived.override_key == key %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <label class="visually-hidden" for="override_value">Its value</label>
+              <input class="input" id="override_value" type="number" step="any" min="0" name="override_value" placeholder="Value"
+                {% if derived is defined and derived and derived.override_key %}value="{{ derived[derived.override_key] }}"{% endif %}>
+              <button class="btn btn-primary" type="submit">{{ icon("refresh") }}Recalculate</button>
+            </form>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+</section>
+
+{# ============================== Plots ============================== #}
+{% set plot_info = {
+  "Visual Orbit": {"heading": "Visual orbit", "wide": true,
+    "desc": "The fitted orbit on the sky, with north up and east to the left. Each measurement is joined to where the fit puts the companion at that time; larger points are more precise."},
+  "RV vs Time": {"heading": "Radial velocities against time",
+    "desc": "The measured velocities of both stars, with the fitted curves."},
+  "RV vs Phase": {"heading": "Radial velocities against orbital phase",
+    "desc": "The same velocities folded on the period, so every orbit lies on top of the others. Phase 0 is periastron; open points in the shaded bands are repeats."},
+  "RV residuals vs Phase": {"heading": "Velocity residuals", "wide": true,
+    "desc": "Observed minus fitted velocity for each star. The dashed lines mark ± the RMS residual."},
+  "Residuals: Δρ (separation)": {"heading": "Separation residuals, Δρ",
+    "desc": "Observed minus fitted separation against time. The box on the right summarises their spread."},
+  "Residuals: Δθ (position angle)": {"heading": "Position-angle residuals, Δθ",
+    "desc": "Observed minus fitted position angle against time. The box on the right summarises their spread."},
+} %}
+<section class="tab-panel" id="plots" role="tabpanel" aria-labelledby="tab-plots" tabindex="-1">
+  {% if figs %}
+  <p class="panel-intro">Drag across a plot to zoom in and double-click to zoom out again. Click a
+    legend entry to hide or show it. “Enlarge” opens a plot full-screen, with tools to pan and zoom.</p>
+  <div class="plot-grid">
+    {% for item in figs %}
+    {% set pid = "plot" ~ loop.index %}
+    {% set info = plot_info.get(item.title, {}) %}
+    <article class="card plot-card{{ ' wide' if info.wide }}">
+      <div class="plot-head">
+        <div>
+          <h3>{{ info.heading or item.title }}</h3>
+          {% if info.desc %}<p class="plot-desc">{{ info.desc }}</p>{% endif %}
+        </div>
+        <div class="plot-tools">
+          <button type="button" class="btn btn-sm btn-ghost" data-style-toggle aria-expanded="false" aria-controls="{{ pid }}-style">{{ icon("palette") }}Marker style</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-save="{{ pid }}">{{ icon("download") }}Save image</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-enlarge="{{ pid }}">{{ icon("expand") }}Enlarge</button>
+        </div>
+      </div>
+      <div class="style-panel" id="{{ pid }}-style" hidden>
+        <label>Colour <input type="color" value="#1f77b4" data-style="color" data-plot="{{ pid }}"></label>
+        <label>Size <input type="range" min="3" max="18" value="8" data-style="size" data-plot="{{ pid }}"></label>
+        <label>Symbol
+          <select class="select select-sm" data-style="symbol" data-plot="{{ pid }}">
+            <option value="circle">circle</option>
+            <option value="square">square</option>
+            <option value="diamond">diamond</option>
+            <option value="cross">cross</option>
+            <option value="x">x</option>
+            <option value="triangle-up">triangle</option>
+            <option value="star">star</option>
           </select>
-          <input type="number" step="any" min="0" name="override_value" placeholder="value" {% if derived is defined and
-            derived.override_key %}value="{{ derived[derived.override_key] }}" {% endif %} />
-          <button class="btn primary" type="submit">Recalculate</button>
-        </form>
+        </label>
+        <button type="button" class="btn btn-sm" data-reset="{{ pid }}">Reset</button>
       </div>
-    </details>
-  </div>
-</div>
-
-{% if point_tables is defined and ((point_tables.pos and point_tables.pos|length > 0) or (point_tables.rv1 and
-point_tables.rv1|length > 0) or (point_tables.rv2 and point_tables.rv2|length > 0)) %}
-<div class="card">
-  <h2>Data Points</h2>
-  <div class="subtitle">
-    Uncheck any points you want excluded, then refit. Use Flip 180° to
-    reverse a position angle and refit; press it again to restore the original.
-    Rows in
-    <span style="color:var(--danger)">red</span> are &gt; 3&times; the typical
-    (RMS) miss for that data type — worth a look, not necessarily wrong.
-  </div>
-  <div class="spacer"></div>
-
-  <form method="POST" action="{{ url_for('refit', run_id=run_id) }}">
-    {% if point_tables.pos and point_tables.pos|length > 0 %}
-    <h3>Positions ({{ point_tables.pos|length }})</h3>
-    <div class="row" style="margin:6px 0;">
-      <button class="btn" type="button" onclick="setAllChecks('pos-table', true)">Select all</button>
-      <button class="btn" type="button" onclick="setAllChecks('pos-table', false)">Select none</button>
-    </div>
-    <div class="scroll-table">
-      <table id="pos-table">
-        <thead>
-          <tr>
-            <th></th>
-            <th>Epoch</th>
-            <th>PA &theta; (&deg;)</th>
-            <th>Flip</th>
-            <th>Sep &rho; (&Prime;)</th>
-            <th>Err</th>
-            <th>Source</th>
-            <th>&Delta;&theta;</th>
-            <th>&Delta;&rho;</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in point_tables.pos %}
-          {% set is_outlier = stats is defined and stats.rms_theta and stats.rms_rho and (row.dtheta|abs >
-          3*stats.rms_theta or row.drho|abs > 3*stats.rms_rho) %}
-          <tr class="{{ 'outlier' if is_outlier }} {{ 'excluded' if not row.included }}">
-            <td class="chk-col"><input type="checkbox" name="pos_keep_{{ row.idx }}" {% if row.included %}checked{%
-                endif %}></td>
-            <td class="num">{{ "%.4f"|format(row.epoch) }}</td>
-            <td class="num">{{ "%.4f"|format(row.theta) }}</td>
-            <td><button class="btn" type="submit" name="flip_position" value="{{ row.idx }}"
-              aria-label="{{ 'Undo flip' if row.flipped else 'Flip 180 degrees' }} for position at epoch {{ row.epoch }}">{{ 'Undo flip' if row.flipped else 'Flip 180°' }}</button></td>
-            <td class="num">{{ "%.4f"|format(row.rho) }}</td>
-            <td class="num">{{ "%.4g"|format(row.err) }}</td>
-            <td>{{ row.source }}</td>
-            <td class="num">{{ "%.4f"|format(row.dtheta) }}</td>
-            <td class="num">{{ "%.4f"|format(row.drho) }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <div class="spacer"></div>
-    {% endif %}
-
-    {% for key, title in (("rv1","RV1 (primary)"), ("rv2","RV2 (secondary)")) %}
-    {% set rows = point_tables[key] %}
-    {% if rows and rows|length > 0 %}
-    <h3>{{ title }} ({{ rows|length }})</h3>
-    <div class="row" style="margin:6px 0;">
-      <button class="btn" type="button" onclick="setAllChecks('{{ key }}-table', true)">Select all</button>
-      <button class="btn" type="button" onclick="setAllChecks('{{ key }}-table', false)">Select none</button>
-    </div>
-    <div class="scroll-table">
-      <table id="{{ key }}-table">
-        <thead>
-          <tr>
-            <th></th>
-            <th>Epoch</th>
-            <th>RV (km/s)</th>
-            <th>Err</th>
-            <th>Source</th>
-            <th>&Delta;RV</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% set rms = stats[("rms_" ~ key)] if stats is defined else none %}
-          {% for row in rows %}
-          {% set is_outlier = rms and row.drv|abs > 3*rms %}
-          <tr class="{{ 'outlier' if is_outlier }} {{ 'excluded' if not row.included }}">
-            <td class="chk-col"><input type="checkbox" name="{{ key }}_keep_{{ row.idx }}" {% if row.included
-                %}checked{% endif %}></td>
-            <td class="num">{{ "%.4f"|format(row.epoch) }}</td>
-            <td class="num">{{ "%.4f"|format(row.rv) }}</td>
-            <td class="num">{{ "%.4g"|format(row.err) }}</td>
-            <td>{{ row.source }}</td>
-            <td class="num">{{ "%.4f"|format(row.drv) }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <div class="spacer"></div>
-    {% endif %}
-    {% endfor %}
-
-    <button class="btn primary" type="submit">↻ Refit with selected points</button>
-  </form>
-</div>
-{% endif %}
-
-<div class="card">
-  <h2>Interactive Plots</h2>
-  <div class="subtitle">Zoom/pan and adjust marker style. Click a plot to enlarge.</div>
-  <div class="spacer"></div>
-
-  {% if plotly_figs and plotly_figs|length > 0 %}
-  <div class="grid grid-2">
-    {% for item in plotly_figs %}
-    <div class="card" style="box-shadow:none;">
-      <div class="row" style="justify-content:space-between;">
-        <h3 style="margin:0;">{{ item.title }}</h3>
-
-        <div class="row" style="gap:10px;">
-          <label class="subtitle">Color
-            <input type="color" value="#7c5cff" oninput="setMarkerColor('plot{{ loop.index }}', this.value)">
-          </label>
-
-          <label class="subtitle">Size
-            <input type="range" min="3" max="18" value="8" oninput="setMarkerSize('plot{{ loop.index }}', this.value)">
-          </label>
-
-          <label class="subtitle">Symbol
-            <select onchange="setMarkerSymbol('plot{{ loop.index }}', this.value)">
-              <option value="circle">circle</option>
-              <option value="square">square</option>
-              <option value="diamond">diamond</option>
-              <option value="cross">cross</option>
-              <option value="x">x</option>
-              <option value="triangle-up">triangle-up</option>
-              <option value="star">star</option>
-            </select>
-          </label>
-        </div>
+      <div id="{{ pid }}" class="plot" role="img" aria-label="{{ info.heading or item.title }}">
+        <div class="plot-loading"><noscript>Turn on JavaScript to see this plot.</noscript></div>
       </div>
-
-      <div id="plot{{ loop.index }}" class="plot-container" style="cursor: zoom-in;"></div>
-      <script>
-        (function () {
-          const fig = JSON.parse({{ item.fig_json | tojson }});
-        const divId = "plot{{ loop.index }}";
-
-        Plotly.newPlot(divId, fig.data, fig.layout, { responsive: true });
-
-        document.getElementById(divId).addEventListener("click", function () {
-          openPlotModal(fig);
-        });
-  }) ();
-      </script>
-    </div>
+    </article>
     {% endfor %}
-    <script>
-      document.getElementById("downloadPdfBtn").addEventListener("click", async function (event) {
-        event.preventDefault();
-
-        const button = this;
-        const plotStates = [];
-
-        document.querySelectorAll('[id^="plot"]').forEach(function (gd) {
-          if (gd && gd.data && gd.layout) {
-            plotStates.push({
-              data: gd.data,
-              layout: gd.layout
-            });
-          }
-        });
-
-        button.textContent = "Generating PDF...";
-        button.style.pointerEvents = "none";
-
-        try {
-          const formData = new FormData();
-          formData.append("plot_states", JSON.stringify(plotStates));
-
-          const response = await fetch(this.href, {
-            method: "POST",
-            body: formData
-          });
-
-          if (!response.ok) {
-            throw new Error("PDF generation failed.");
-          }
-
-          const blob = await response.blob();
-          const url = window.URL.createObjectURL(blob);
-
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = "PySVOrbit_Report.pdf";
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-
-          window.URL.revokeObjectURL(url);
-        } catch (error) {
-          console.error(error);
-          alert("Could not generate the PDF report.");
-        } finally {
-          button.textContent = "⬇ Download PDF Report";
-          button.style.pointerEvents = "";
-        }
-      });
-    </script>
   </div>
+  <script type="application/json" id="plot-data">{{ figs|tojson }}</script>
   {% else %}
-  <div class="subtitle">
-    No interactive plots were generated. This usually means the Plotly JSON failed or the dataset has no RV/pos points.
+  <div class="card empty-state">
+    <p>No plots were made for this fit. This usually means the dataset has no positions or velocities,
+      or the plots could not be built.</p>
   </div>
   {% endif %}
-</div>
+</section>
 
+{# ============================== Data points ============================== #}
+{% if n_points > 0 %}
+<section class="tab-panel" id="data" role="tabpanel" aria-labelledby="tab-data" tabindex="-1">
+  <form method="POST" action="{{ url_for('refit', run_id=run_id) }}#data" id="refitForm" data-busy="Refitting…">
+    <div class="callout" style="margin-bottom:16px">
+      {{ icon("info", 18) }}
+      <div>Untick any points you want to leave out, then refit. <b>Flip 180°</b> reverses a position
+        angle and refits at once; press it again to undo. Rows marked <span class="flag">!</span> miss the
+        fit by more than 3 times the typical (RMS) residual for that kind of data: worth a look, but
+        not necessarily wrong.</div>
+    </div>
+
+    {% if pt.pos %}
+    <div class="card data-card">
+      <div class="card-head">
+        <div><h2>Positions<span class="count">{{ pt.pos|length }}</span></h2></div>
+        <div class="row">
+          <button class="btn btn-sm" type="button" data-check-table="pos-table" data-value="1">Select all</button>
+          <button class="btn btn-sm" type="button" data-check-table="pos-table" data-value="0">Select none</button>
+        </div>
+      </div>
+      <div class="table-wrap table-scroll">
+        <table class="table" id="pos-table">
+          <thead>
+            <tr>
+              <th class="chk-col"><span class="visually-hidden">Use</span></th>
+              <th class="num">Epoch</th>
+              <th class="num">θ (°)</th>
+              <th class="num">ρ (″)</th>
+              <th class="num">Error (″)</th>
+              <th>Source</th>
+              <th class="num">Δθ (°)</th>
+              <th class="num">Δρ (″)</th>
+              <th>Flip</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in pt.pos %}
+            {% set out_t = has_stats and stats.rms_theta and (row.dtheta|abs > 3 * stats.rms_theta) %}
+            {% set out_r = has_stats and stats.rms_rho and (row.drho|abs > 3 * stats.rms_rho) %}
+            <tr class="{{ 'is-outlier' if out_t or out_r }} {{ 'is-excluded' if not row.included }}">
+              <td class="chk-col"><input type="checkbox" name="pos_keep_{{ row.idx }}" {% if row.included %}checked{% endif %}
+                  aria-label="Use the position at epoch {{ '%.4f'|format(row.epoch) }}"></td>
+              <td class="num">{{ "%.4f"|format(row.epoch) }}</td>
+              <td class="num">{% if row.flipped %}<span class="badge badge-accent" title="Flipped by 180°">flipped</span> {% endif %}{{ "%.4f"|format(row.theta) }}</td>
+              <td class="num">{{ "%.4f"|format(row.rho) }}</td>
+              <td class="num">{{ "%.4g"|format(row.err) }}</td>
+              <td class="src">{{ row.source }}</td>
+              <td class="num">{% if out_t %}<span class="flag" title="More than 3 × the RMS residual">!</span><span class="visually-hidden"> (large)</span> {% endif %}{{ "%.4f"|format(row.dtheta) }}</td>
+              <td class="num">{% if out_r %}<span class="flag" title="More than 3 × the RMS residual">!</span><span class="visually-hidden"> (large)</span> {% endif %}{{ "%.4f"|format(row.drho) }}</td>
+              <td><button class="btn btn-sm" type="submit" name="flip_position" value="{{ row.idx }}" data-busy="Refitting…"
+                  aria-label="{{ 'Undo flip' if row.flipped else 'Flip 180 degrees' }} for position at epoch {{ row.epoch }}">{{ 'Undo flip' if row.flipped else 'Flip 180°' }}</button></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+
+    {% for key, title in (("rv1", "Velocities, primary"), ("rv2", "Velocities, secondary")) %}
+    {% set rows = pt[key] %}
+    {% if rows %}
+    {% set rms = stats[("rms_" ~ key)] if has_stats else none %}
+    <div class="card data-card">
+      <div class="card-head">
+        <div><h2>{{ title }}<span class="count">{{ rows|length }}</span></h2></div>
+        <div class="row">
+          <button class="btn btn-sm" type="button" data-check-table="{{ key }}-table" data-value="1">Select all</button>
+          <button class="btn btn-sm" type="button" data-check-table="{{ key }}-table" data-value="0">Select none</button>
+        </div>
+      </div>
+      <div class="table-wrap table-scroll">
+        <table class="table" id="{{ key }}-table">
+          <thead>
+            <tr>
+              <th class="chk-col"><span class="visually-hidden">Use</span></th>
+              <th class="num">Epoch</th>
+              <th class="num">RV (km/s)</th>
+              <th class="num">Error (km/s)</th>
+              <th>Source</th>
+              <th class="num">ΔRV (km/s)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+            {% set out = rms and row.drv|abs > 3 * rms %}
+            <tr class="{{ 'is-outlier' if out }} {{ 'is-excluded' if not row.included }}">
+              <td class="chk-col"><input type="checkbox" name="{{ key }}_keep_{{ row.idx }}" {% if row.included %}checked{% endif %}
+                  aria-label="Use the velocity at epoch {{ '%.4f'|format(row.epoch) }}"></td>
+              <td class="num">{{ "%.4f"|format(row.epoch) }}</td>
+              <td class="num">{{ "%.4f"|format(row.rv) }}</td>
+              <td class="num">{{ "%.4g"|format(row.err) }}</td>
+              <td class="src">{{ row.source }}</td>
+              <td class="num">{% if out %}<span class="flag" title="More than 3 × the RMS residual">!</span><span class="visually-hidden"> (large)</span> {% endif %}{{ "%.4f"|format(row.drv) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+    {% endfor %}
+
+    <div class="action-bar">
+      <span class="muted small" data-selection-count aria-live="polite"></span>
+      <button class="btn btn-primary" type="submit">{{ icon("refresh") }}Refit with the selected points</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+<div class="run-footer">
+  <span>Run <code>{{ run_id }}</code>. The files for this run are kept on the server for a limited time.</span>
+  <form method="POST" action="{{ url_for('cleanup', run_id=run_id) }}" data-confirm="Delete this run’s files from the server? The results page will stop working.">
+    <button class="btn btn-sm btn-danger" type="submit">{{ icon("trash") }}Delete run files</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block body_end %}
+<div id="plotModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+  <div class="modal-inner">
+    <h2 class="modal-title" id="modalTitle">Plot</h2>
+    <button type="button" class="btn btn-sm modal-close" data-close-modal>Close</button>
+    <div id="modalPlot" class="modal-plot"></div>
+  </div>
+</div>
 {% endblock %}
