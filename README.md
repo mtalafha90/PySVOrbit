@@ -83,10 +83,11 @@ interactive plots, and the data points, where observations can be left out or
 flipped by 180° before fitting again. The pages follow the light or dark
 setting of your device; the button at the top right switches between them.
 
-The same interface is available in Streamlit, with the settings in the
-sidebar:
+The same interface is available in Streamlit (version 1.68 or newer), with
+the settings in the sidebar:
 
 ```bash
+pip install "streamlit>=1.68"
 streamlit run streamlit_app.py
 ```
 

@@ -7,3 +7,6 @@ gunicorn
 reportlab
 plotly
 kaleido
+# Streamlit Community Cloud runs streamlit_app.py, which needs the theme and
+# layout features of Streamlit 1.68 or newer (the Flask app does not use it).
+streamlit>=1.68
